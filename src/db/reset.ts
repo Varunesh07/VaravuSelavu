@@ -1,6 +1,7 @@
 import { getDatabase } from './index';
 import { DEFAULT_CATEGORIES } from '../constants';
 import { getSetting } from '../services/settings';
+import { clearAllMemoryPhotos } from '../services/photos';
 
 /**
  * Resets all user data in a single transactional SQLite operation:
@@ -53,5 +54,8 @@ export async function resetDatabase(): Promise<void> {
       );
     }
   });
+
+  // 5. Remove saved memory photo files after DB wipe succeeds
+  await clearAllMemoryPhotos();
 }
 

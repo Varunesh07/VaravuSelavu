@@ -13,6 +13,10 @@ import {
   BackupDataSchema,
   BackupData,
 } from './backupTypes';
+import {
+  syncPhotosToBackupFolder,
+  restorePhotosFromBackupFolder,
+} from './photos';
 
 export {
   BACKUP_FILE_NAME,
@@ -127,7 +131,7 @@ export async function exportDatabaseSnapshot(): Promise<BackupData> {
       'SELECT id, name, type, icon, color, sort_order, hidden FROM categories;'
     );
     const transactions = await db.getAllAsync<any>(
-      'SELECT id, type, amount, category_id, note, date, created_at, updated_at FROM transactions;'
+      'SELECT id, type, amount, category_id, note, date, photo_uri, created_at, updated_at FROM transactions;'
     );
     const chats = await db.getAllAsync<any>(
       'SELECT id, title, created_at, updated_at FROM chats;'
@@ -370,6 +374,10 @@ export async function executeBackup(options?: {
     // 4. Write and verify with rotation
     await writeBackupToFolder(folderUri, BACKUP_FILE_NAME, jsonString, { rotatePrev: true });
 
+    // 4b. Incrementally copy any transaction memory photos to the backup folder
+    const photoUris = snapshot.transactions.map((t) => t.photo_uri);
+    await syncPhotosToBackupFolder(folderUri, photoUris);
+
     // 5. Update last_backup_at setting
     const now = Date.now();
     await setSetting('last_backup_at', now.toString());
@@ -422,6 +430,13 @@ export async function executePreResetBackup(): Promise<{
     }
 
     await writeBackupToFolder(targetFolder, fileName, jsonString, { rotatePrev: false });
+
+    if (targetFolder) {
+      await syncPhotosToBackupFolder(
+        targetFolder,
+        snapshot.transactions.map((t) => t.photo_uri)
+      );
+    }
 
     return { ok: true, fileName };
   } catch (err: any) {
@@ -567,14 +582,15 @@ export async function restoreFromFile(fileUri: string): Promise<{
       // Insert transactions
       for (const tx of backup.transactions) {
         await db.runAsync(
-          `INSERT INTO transactions (id, type, amount, category_id, note, date, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?);`,
+          `INSERT INTO transactions (id, type, amount, category_id, note, date, photo_uri, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);`,
           tx.id ?? null,
           tx.type,
           tx.amount,
           tx.category_id,
           tx.note || '',
           tx.date,
+          tx.photo_uri ?? null,
           tx.created_at || Date.now(),
           tx.updated_at || Date.now()
         );
@@ -615,6 +631,24 @@ export async function restoreFromFile(fileUri: string): Promise<{
         );
       }
     });
+
+    // 3b. Restore missing memory photo files from the backup folder (if configured)
+    try {
+      const folderUri = await getSetting('backup_folder_uri');
+      const photoUris = backup.transactions.map((tx) => tx.photo_uri);
+      if (folderUri && photoUris.some(Boolean)) {
+        const restoredMap = await restorePhotosFromBackupFolder(folderUri, photoUris);
+        for (const [oldUri, newUri] of restoredMap.entries()) {
+          await db.runAsync(
+            'UPDATE transactions SET photo_uri = ? WHERE photo_uri = ?;',
+            newUri,
+            oldUri
+          );
+        }
+      }
+    } catch {
+      // Non-fatal: JSON data is already restored
+    }
 
     // 4. Update UI stores
     const { useDataStore } = await import('../store/dataStore');

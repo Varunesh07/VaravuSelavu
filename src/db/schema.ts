@@ -2,7 +2,7 @@
  * SQLite Database Schema and Versioning for Varavuselavu.
  */
 
-export const CURRENT_SCHEMA_VERSION = 1;
+export const CURRENT_SCHEMA_VERSION = 2;
 
 export const SCHEMA_V1_STATEMENTS = [
   `CREATE TABLE IF NOT EXISTS categories (
@@ -23,6 +23,7 @@ export const SCHEMA_V1_STATEMENTS = [
     category_id INTEGER NOT NULL REFERENCES categories(id),
     note        TEXT NOT NULL DEFAULT '',
     date        TEXT NOT NULL,                          -- 'YYYY-MM-DD'
+    photo_uri   TEXT,                                   -- optional local memory image URI
     created_at  INTEGER NOT NULL,                       -- unix ms
     updated_at  INTEGER NOT NULL
   );`,

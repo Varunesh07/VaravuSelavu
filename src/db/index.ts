@@ -48,8 +48,17 @@ async function runMigrations(db: SQLite.SQLiteDatabase): Promise<void> {
     });
   }
 
-  // Future migrations:
-  // if (currentVersion < 2) { ... PRAGMA user_version = 2; }
+  if (currentVersion < 2) {
+    // Migration v2: add optional memory photo_uri column on transactions
+    await db.withTransactionAsync(async () => {
+      const columns = await db.getAllAsync<{ name: string }>('PRAGMA table_info(transactions);');
+      const hasPhotoUri = columns.some((c) => c.name === 'photo_uri');
+      if (!hasPhotoUri) {
+        await db.execAsync('ALTER TABLE transactions ADD COLUMN photo_uri TEXT;');
+      }
+      await db.execAsync(`PRAGMA user_version = ${CURRENT_SCHEMA_VERSION};`);
+    });
+  }
 }
 
 /**

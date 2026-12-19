@@ -27,6 +27,7 @@ export const BackupDataSchema = z.object({
       category_id: z.number(),
       note: z.string().default(''),
       date: z.string(),
+      photo_uri: z.string().nullable().optional(),
       created_at: z.number().optional(),
       updated_at: z.number().optional(),
     })

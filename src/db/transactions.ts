@@ -7,6 +7,7 @@ export interface Transaction {
   category_id: number;
   note: string;
   date: string; // 'YYYY-MM-DD'
+  photo_uri?: string | null; // Optional local memory photo URI
   created_at: number; // unix ms
   updated_at: number; // unix ms
 }
@@ -24,6 +25,7 @@ export interface CreateTransactionInput {
   category_id: number;
   note?: string;
   date: string;
+  photo_uri?: string | null;
 }
 
 export interface UpdateTransactionInput {
@@ -32,6 +34,7 @@ export interface UpdateTransactionInput {
   category_id?: number;
   note?: string;
   date?: string;
+  photo_uri?: string | null;
 }
 
 /**
@@ -47,13 +50,14 @@ export async function insertTransaction(input: CreateTransactionInput): Promise<
   const note = (input.note || '').trim();
 
   const res = await db.runAsync(
-    `INSERT INTO transactions (type, amount, category_id, note, date, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?);`,
+    `INSERT INTO transactions (type, amount, category_id, note, date, photo_uri, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?);`,
     input.type,
     input.amount,
     input.category_id,
     note,
     input.date,
+    input.photo_uri ?? null,
     now,
     now
   );
@@ -96,6 +100,10 @@ export async function updateTransaction(
   if (input.date !== undefined) {
     fields.push('date = ?');
     params.push(input.date);
+  }
+  if (input.photo_uri !== undefined) {
+    fields.push('photo_uri = ?');
+    params.push(input.photo_uri);
   }
 
   params.push(id);

@@ -25,6 +25,8 @@ import {
 import { getCategories, Category } from '../../src/db/categories';
 import { formatINR } from '../../src/utils/money';
 import { Panda } from '../../src/components/panda/Panda';
+import { PhotoViewerModal } from '../../src/components/PhotoViewerModal';
+import { MemoryThumbnail } from '../../src/components/MemoryThumbnail';
 import {
   getTodayDateString,
   getCurrentYearMonth,
@@ -65,6 +67,7 @@ export default function HistoryScreen() {
     incomePaise: 0,
   });
   const [isLoading, setIsLoading] = useState(true);
+  const [viewerTx, setViewerTx] = useState<TransactionWithCategory | null>(null);
 
   // Reference to Calendar day's FlashList to control scroll position
   const dayListRef = useRef<FlashListRef<TransactionWithCategory>>(null);
@@ -250,6 +253,10 @@ export default function HistoryScreen() {
             </Text>
           ) : null}
         </View>
+
+        {tx.photo_uri ? (
+          <MemoryThumbnail uri={tx.photo_uri} onPress={() => setViewerTx(tx)} />
+        ) : null}
 
         <View style={styles.txAmountContainer}>
           <Text
@@ -560,6 +567,24 @@ export default function HistoryScreen() {
           )}
         </View>
       )}
+
+      <PhotoViewerModal
+        visible={!!viewerTx}
+        uri={viewerTx?.photo_uri ?? null}
+        title={viewerTx?.category_name}
+        subtitle={
+          viewerTx
+            ? [
+                viewerTx.note || null,
+                formatDisplayDate(viewerTx.date, { showTodayText: true }),
+                `${viewerTx.type === 'in' ? '+' : '−'}${formatINR(viewerTx.amount)}`,
+              ]
+                .filter(Boolean)
+                .join(' • ')
+            : undefined
+        }
+        onClose={() => setViewerTx(null)}
+      />
     </SafeAreaView>
   );
 }
@@ -680,7 +705,7 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   txAmountContainer: {
-    marginLeft: 12,
+    marginLeft: 10,
   },
   emptyContainer: {
     alignItems: 'center',

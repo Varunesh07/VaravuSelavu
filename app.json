@@ -33,7 +33,13 @@
       "expo-sqlite",
       "expo-secure-store",
       "expo-sharing",
-      "expo-font"
+      "expo-font",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow Varavuselavu to access your photos so you can attach a memory image to a transaction."
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true

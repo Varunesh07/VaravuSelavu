@@ -58,6 +58,32 @@ describe('Phase 4: Settings, Backup, Reset Verification', () => {
       expect(result.success).toBe(true);
     });
 
+    test('Backup payload with transaction photo_uri passes schema validation', () => {
+      const withPhoto = {
+        ...validBackupSample,
+        schema_version: 2,
+        transactions: [
+          {
+            ...validBackupSample.transactions[0],
+            photo_uri: 'file:///data/user/0/app/files/memories/tx_1.jpg',
+          },
+        ],
+      };
+      expect(BackupDataSchema.safeParse(withPhoto).success).toBe(true);
+
+      const withNullPhoto = {
+        ...validBackupSample,
+        schema_version: 2,
+        transactions: [
+          {
+            ...validBackupSample.transactions[0],
+            photo_uri: null,
+          },
+        ],
+      };
+      expect(BackupDataSchema.safeParse(withNullPhoto).success).toBe(true);
+    });
+
     test('Rejects backup payload with missing or wrong app signature', () => {
       const invalid = { ...validBackupSample, app: 'wrongapp' };
       const result = BackupDataSchema.safeParse(invalid);

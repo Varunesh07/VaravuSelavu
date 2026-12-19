@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { View, Text, StyleSheet, Pressable } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
@@ -6,6 +6,8 @@ import { useTheme } from '../theme';
 import { TransactionWithCategory } from '../db/transactions';
 import { formatINR } from '../utils/money';
 import { formatDisplayDate } from '../utils/dates';
+import { PhotoViewerModal } from './PhotoViewerModal';
+import { MemoryThumbnail } from './MemoryThumbnail';
 
 interface RecentTransactionsProps {
   transactions: TransactionWithCategory[];
@@ -14,6 +16,7 @@ interface RecentTransactionsProps {
 export function RecentTransactions({ transactions }: RecentTransactionsProps) {
   const { colors, typography, radius } = useTheme();
   const router = useRouter();
+  const [viewerTx, setViewerTx] = useState<TransactionWithCategory | null>(null);
 
   return (
     <View style={styles.container}>
@@ -88,6 +91,10 @@ export function RecentTransactions({ transactions }: RecentTransactionsProps) {
                   </Text>
                 </View>
 
+                {tx.photo_uri ? (
+                  <MemoryThumbnail uri={tx.photo_uri} onPress={() => setViewerTx(tx)} />
+                ) : null}
+
                 <View style={styles.amountWrap}>
                   <Text
                     style={[
@@ -107,6 +114,24 @@ export function RecentTransactions({ transactions }: RecentTransactionsProps) {
           })}
         </View>
       )}
+
+      <PhotoViewerModal
+        visible={!!viewerTx}
+        uri={viewerTx?.photo_uri ?? null}
+        title={viewerTx?.category_name}
+        subtitle={
+          viewerTx
+            ? [
+                viewerTx.note || null,
+                formatDisplayDate(viewerTx.date, { showTodayText: true }),
+                `${viewerTx.type === 'in' ? '+' : '−'}${formatINR(viewerTx.amount)}`,
+              ]
+                .filter(Boolean)
+                .join(' • ')
+            : undefined
+        }
+        onClose={() => setViewerTx(null)}
+      />
     </View>
   );
 }
@@ -143,7 +168,7 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   amountWrap: {
-    marginLeft: 12,
+    marginLeft: 10,
   },
   emptyCard: {
     padding: 24,

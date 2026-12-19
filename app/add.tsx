@@ -10,6 +10,7 @@ import {
   Platform,
   KeyboardAvoidingView,
   Keyboard,
+  Image,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter, useLocalSearchParams } from 'expo-router';
@@ -35,6 +36,12 @@ import {
 import { Panda, PandaReaction } from '../src/components/panda/Panda';
 import { getAllTimeTotals } from '../src/db/stats';
 import { getPostSaveReaction } from '../src/utils/pandaMood';
+import {
+  pickMemoryPhotoFromGallery,
+  saveMemoryPhoto,
+  deleteMemoryPhoto,
+} from '../src/services/photos';
+import { PhotoViewerModal } from '../src/components/PhotoViewerModal';
 
 export default function AddTransactionScreen() {
   const { colors, typography, spacing, radius } = useTheme();
@@ -51,6 +58,10 @@ export default function AddTransactionScreen() {
   const [selectedCategoryId, setSelectedCategoryId] = useState<number | null>(null);
   const [note, setNote] = useState('');
   const [dateStr, setDateStr] = useState(getTodayDateString());
+  const [photoUri, setPhotoUri] = useState<string | null>(null);
+  const [originalPhotoUri, setOriginalPhotoUri] = useState<string | null>(null);
+  const [photoViewerVisible, setPhotoViewerVisible] = useState(false);
+  const [photoLoadFailed, setPhotoLoadFailed] = useState(false);
   const [categories, setCategories] = useState<Category[]>([]);
   const [editingCategory, setEditingCategory] = useState<Category | null>(null);
 
@@ -110,6 +121,9 @@ export default function AddTransactionScreen() {
             setSelectedCategoryId(tx.category_id);
             setNote(tx.note || '');
             setDateStr(tx.date);
+            setPhotoUri(tx.photo_uri ?? null);
+            setOriginalPhotoUri(tx.photo_uri ?? null);
+            setPhotoLoadFailed(false);
 
             const [y, m, d] = tx.date.split('-').map(Number);
             setPickerDate(new Date(y, m - 1, d));
@@ -200,6 +214,20 @@ export default function AddTransactionScreen() {
     setDateStr(formatted);
   };
 
+  // Memory photo handlers
+  const handlePickPhoto = async () => {
+    const picked = await pickMemoryPhotoFromGallery();
+    if (picked) {
+      setPhotoUri(picked);
+      setPhotoLoadFailed(false);
+    }
+  };
+
+  const handleRemovePhoto = () => {
+    setPhotoUri(null);
+    setPhotoLoadFailed(false);
+  };
+
   // Form validation
   const amountNumber = parseFloat(amountStr);
   const isValidAmount = !isNaN(amountNumber) && amountNumber > 0;
@@ -214,6 +242,12 @@ export default function AddTransactionScreen() {
     try {
       const amountPaise = toPaise(amountNumber);
 
+      // Persist newly selected photo into app storage only on save
+      let finalPhotoUri: string | null = photoUri;
+      if (photoUri && photoUri !== originalPhotoUri) {
+        finalPhotoUri = await saveMemoryPhoto(photoUri);
+      }
+
       if (isEditing && editId) {
         await updateTransaction(editId, {
           type,
@@ -221,6 +255,7 @@ export default function AddTransactionScreen() {
           category_id: selectedCategoryId!,
           note,
           date: dateStr,
+          photo_uri: finalPhotoUri,
         });
       } else {
         await insertTransaction({
@@ -229,7 +264,13 @@ export default function AddTransactionScreen() {
           category_id: selectedCategoryId!,
           note,
           date: dateStr,
+          photo_uri: finalPhotoUri,
         });
+      }
+
+      // Clean up previous saved photo if replaced or removed
+      if (originalPhotoUri && originalPhotoUri !== finalPhotoUri) {
+        await deleteMemoryPhoto(originalPhotoUri);
       }
 
       await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -266,6 +307,7 @@ export default function AddTransactionScreen() {
           onPress: async () => {
             try {
               await deleteTransaction(editId);
+              await deleteMemoryPhoto(originalPhotoUri);
               await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
               bumpDataVersion();
               router.back();
@@ -600,6 +642,96 @@ export default function AddTransactionScreen() {
               numberOfLines={2}
             />
           </View>
+
+          {/* Memory Photo Selector */}
+          <View style={styles.section}>
+            <Text style={[typography.caption, { color: colors.textMuted, marginBottom: 8 }]}>
+              MEMORY PHOTO (OPTIONAL)
+            </Text>
+
+            {photoUri ? (
+              <View
+                style={[
+                  styles.photoCard,
+                  {
+                    backgroundColor: colors.card,
+                    borderColor: colors.border,
+                  },
+                ]}
+              >
+                {photoLoadFailed ? (
+                  <View style={styles.photoFallback}>
+                    <Ionicons name="image-outline" size={32} color={colors.textMuted} />
+                    <Text style={[typography.caption, { color: colors.textMuted, marginTop: 6 }]}>
+                      Photo file could not be loaded on this device
+                    </Text>
+                  </View>
+                ) : (
+                  <Pressable
+                    onPress={() => setPhotoViewerVisible(true)}
+                    accessibilityLabel="View full memory photo"
+                    style={({ pressed }) => [{ opacity: pressed ? 0.88 : 1 }]}
+                  >
+                    <Image
+                      source={{ uri: photoUri }}
+                      style={styles.photoPreview}
+                      resizeMode="cover"
+                      onError={() => setPhotoLoadFailed(true)}
+                    />
+                    <View style={styles.photoExpandBadge}>
+                      <Ionicons name="expand-outline" size={14} color="#FFFFFF" />
+                      <Text style={styles.photoExpandText}>Tap to view</Text>
+                    </View>
+                  </Pressable>
+                )}
+
+                <View style={[styles.photoActions, { borderTopColor: colors.border }]}>
+                  <Pressable
+                    onPress={handlePickPhoto}
+                    style={({ pressed }) => [
+                      styles.photoActionBtn,
+                      { opacity: pressed ? 0.65 : 1 },
+                    ]}
+                  >
+                    <Ionicons name="images-outline" size={18} color={colors.primary} />
+                    <Text style={[typography.caption, { color: colors.primary, fontWeight: '600', marginLeft: 6 }]}>
+                      Change
+                    </Text>
+                  </Pressable>
+                  <View style={[styles.photoActionDivider, { backgroundColor: colors.border }]} />
+                  <Pressable
+                    onPress={handleRemovePhoto}
+                    style={({ pressed }) => [
+                      styles.photoActionBtn,
+                      { opacity: pressed ? 0.65 : 1 },
+                    ]}
+                  >
+                    <Ionicons name="trash-outline" size={18} color={colors.expense} />
+                    <Text style={[typography.caption, { color: colors.expense, fontWeight: '600', marginLeft: 6 }]}>
+                      Remove
+                    </Text>
+                  </Pressable>
+                </View>
+              </View>
+            ) : (
+              <Pressable
+                onPress={handlePickPhoto}
+                style={({ pressed }) => [
+                  styles.addPhotoBtn,
+                  {
+                    backgroundColor: colors.card,
+                    borderColor: colors.border,
+                    opacity: pressed ? 0.72 : 1,
+                  },
+                ]}
+              >
+                <Ionicons name="image-outline" size={20} color={colors.primary} />
+                <Text style={[typography.body, { color: colors.text, fontWeight: '600', marginLeft: 10 }]}>
+                  Add photo from gallery
+                </Text>
+              </Pressable>
+            )}
+          </View>
         </ScrollView>
 
         {/* Save Button */}
@@ -656,6 +788,13 @@ export default function AddTransactionScreen() {
           </View>
         </View>
       )}
+      <PhotoViewerModal
+        visible={photoViewerVisible}
+        uri={photoUri}
+        title={note.trim() || (type === 'in' ? 'Income Memory' : 'Expense Memory')}
+        subtitle={formatDisplayDate(dateStr, { showTodayText: true })}
+        onClose={() => setPhotoViewerVisible(false)}
+      />
     </SafeAreaView>
   );
 }
@@ -758,6 +897,65 @@ const styles = StyleSheet.create({
     padding: 12,
     minHeight: 60,
     textAlignVertical: 'top',
+  },
+  addPhotoBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 14,
+    paddingHorizontal: 16,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderStyle: 'dashed',
+  },
+  photoCard: {
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+  },
+  photoPreview: {
+    width: '100%',
+    height: 200,
+  },
+  photoFallback: {
+    height: 120,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 16,
+  },
+  photoExpandBadge: {
+    position: 'absolute',
+    right: 10,
+    bottom: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: 'rgba(0, 0, 0, 0.58)',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 12,
+    gap: 4,
+  },
+  photoExpandText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  photoActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  photoActionBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 12,
+    minHeight: 44,
+  },
+  photoActionDivider: {
+    width: StyleSheet.hairlineWidth,
+    height: 24,
   },
   footer: {
     paddingVertical: 12,
