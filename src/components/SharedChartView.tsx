@@ -360,7 +360,7 @@ export function SharedChartView({
               <BarChart
                 data={effectiveBarData.map((d) => ({
                   value: d.value,
-                  label: d.label.length > 5 ? `${d.label.slice(0, 4)}.` : d.label,
+                  label: d.label.length===10 ? d.label.slice(5) : d.label.length > 5 ? `${d.label.slice(0, 4)}.` : d.label,
                   frontColor: d.frontColor || d.color || colors.primary,
                 }))}
                 isAnimated={false}
@@ -439,7 +439,7 @@ export function SharedChartView({
                 data={effectiveLineData.map((d, index) => {
                   const shouldShowLabel = index % labelStep === 0 || index === count - 1;
                   const labelText =
-                    d.label.length > 5 ? `${d.label.slice(0, 4)}.` : d.label;
+                    d.label.length===10 ? d.label.slice(5) : d.label.length > 5 ? `${d.label.slice(0, 4)}.` : d.label;
                   return {
                     value: d.value,
                     label: shouldShowLabel ? labelText : '',
@@ -453,7 +453,6 @@ export function SharedChartView({
                 startFillColor={`${colors.primary}30`}
                 endFillColor={`${colors.primary}00`}
                 areaChart
-                curved
                 hideRules={false}
                 rulesColor={colors.border}
                 rulesType="dashed"

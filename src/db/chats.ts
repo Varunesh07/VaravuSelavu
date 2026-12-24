@@ -1,3 +1,4 @@
+import {cleanRetiredPhotos} from '../services/photos'
 import { getDatabase } from './index';
 
 export interface Chat {
@@ -10,6 +11,7 @@ export interface Chat {
 }
 
 export interface ChatMessage {
+  has_action?: number;
   id: number;
   chat_id: number;
   role: 'user' | 'assistant';
@@ -54,6 +56,7 @@ async function enforceChatLimit(): Promise<void> {
       );`,
       excess
     );
+    await cleanRetiredPhotos().catch(()=>{})
   }
 }
 
@@ -101,6 +104,7 @@ export async function updateChatTitle(id: number, title: string): Promise<void> 
 export async function deleteChat(id: number): Promise<void> {
   const db = await getDatabase();
   await db.runAsync('DELETE FROM chats WHERE id = ?;', id);
+  await cleanRetiredPhotos().catch(()=>{})
 }
 
 /**
@@ -109,7 +113,7 @@ export async function deleteChat(id: number): Promise<void> {
 export async function getMessages(chatId: number): Promise<ChatMessage[]> {
   const db = await getDatabase();
   return db.getAllAsync<ChatMessage>(
-    `SELECT * FROM messages WHERE chat_id = ? ORDER BY id ASC;`,
+    `SELECT m.*, EXISTS(SELECT 1 FROM panda_actions a WHERE a.message_id=m.id) AS has_action FROM messages m WHERE m.chat_id = ? ORDER BY m.id ASC;`,
     chatId
   );
 }

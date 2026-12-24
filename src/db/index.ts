@@ -27,16 +27,21 @@ export async function getDatabase(): Promise<SQLite.SQLiteDatabase> {
     return db;
   })();
 
-  return initPromise;
+  try {
+    return await initPromise;
+  } finally {
+    initPromise = null;
+  }
 }
 
 /**
  * Runs sequential transactional migrations using PRAGMA user_version.
  */
-async function runMigrations(db: SQLite.SQLiteDatabase): Promise<void> {
+export async function runMigrations(db: SQLite.SQLiteDatabase): Promise<void> {
   const versionRow = await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version;');
   const currentVersion = versionRow?.user_version ?? 0;
 
+  if (currentVersion > CURRENT_SCHEMA_VERSION) throw Error('Database requires a newer app');
   if (currentVersion < 1) {
     // Migration v1
     await db.withTransactionAsync(async () => {
@@ -56,9 +61,26 @@ async function runMigrations(db: SQLite.SQLiteDatabase): Promise<void> {
       if (!hasPhotoUri) {
         await db.execAsync('ALTER TABLE transactions ADD COLUMN photo_uri TEXT;');
       }
-      await db.execAsync(`PRAGMA user_version = ${CURRENT_SCHEMA_VERSION};`);
+      await db.execAsync(`PRAGMA user_version = 2;`);
     });
   }
+  if (currentVersion < 3)
+    await db.withTransactionAsync(async () => {
+      await db.execAsync(`CREATE TABLE panda_actions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      message_id INTEGER UNIQUE NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+      state TEXT NOT NULL, payload TEXT NOT NULL
+    );
+    CREATE TABLE retired_photos(uri TEXT PRIMARY KEY);
+    CREATE TRIGGER retire_panda_photo AFTER DELETE ON panda_actions
+    WHEN OLD.state='committed' AND json_extract(OLD.payload,'$.kind')='delete'
+    BEGIN
+      INSERT OR IGNORE INTO retired_photos(uri)
+      SELECT json_extract(OLD.payload,'$.before[0].photo_uri')
+      WHERE json_extract(OLD.payload,'$.before[0].photo_uri') IS NOT NULL;
+    END;
+    PRAGMA user_version = 3;`);
+    });
 }
 
 /**
@@ -66,7 +88,7 @@ async function runMigrations(db: SQLite.SQLiteDatabase): Promise<void> {
  */
 async function seedDefaultCategories(db: SQLite.SQLiteDatabase): Promise<void> {
   const existingCount = await db.getFirstAsync<{ count: number }>(
-    'SELECT COUNT(*) as count FROM categories;'
+    'SELECT COUNT(*) as count FROM categories;',
   );
 
   if ((existingCount?.count ?? 0) === 0) {
@@ -78,9 +100,8 @@ async function seedDefaultCategories(db: SQLite.SQLiteDatabase): Promise<void> {
         cat.type,
         cat.icon,
         cat.color,
-        cat.sortOrder
+        cat.sortOrder,
       );
     }
   }
 }
-

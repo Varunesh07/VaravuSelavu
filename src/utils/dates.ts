@@ -1,11 +1,11 @@
 /**
  * Date utilities for Varavuselavu.
- * Rule: Always resolve dates using Asia/Kolkata timezone.
+ * Rule: Always resolve dates using device-local timezone.
  * Database dates are always 'YYYY-MM-DD'.
  * Display format is '24 Apr 2026'.
  */
 
-const TIMEZONE = 'Asia/Kolkata';
+
 
 const MONTH_NAMES = [
   'January',
@@ -38,21 +38,15 @@ const MONTH_SHORT_NAMES = [
 ];
 
 /**
- * Returns today's date formatted as 'YYYY-MM-DD' in Asia/Kolkata timezone.
+ * Returns today's date formatted as 'YYYY-MM-DD' in device-local timezone.
  */
 export function getTodayDateString(): string {
   const now = new Date();
-  const formatter = new Intl.DateTimeFormat('en-CA', {
-    timeZone: TIMEZONE,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  });
-  return formatter.format(now);
+  return [now.getFullYear(),String(now.getMonth()+1).padStart(2,'0'),String(now.getDate()).padStart(2,'0')].join('-')
 }
 
 /**
- * Returns current Year-Month as 'YYYY-MM' in Asia/Kolkata timezone.
+ * Returns current Year-Month as 'YYYY-MM' in device-local timezone.
  */
 export function getCurrentYearMonth(): string {
   return getTodayDateString().slice(0, 7);

@@ -9,7 +9,7 @@ import {
   shiftMonth,
 } from '../utils/dates';
 
-describe('Date Utilities (Asia/Kolkata timezone rules)', () => {
+describe('Date Utilities (device-local timezone rules)', () => {
   it('returns valid YYYY-MM-DD for today', () => {
     const today = getTodayDateString();
     expect(today).toMatch(/^\d{4}-\d{2}-\d{2}$/);

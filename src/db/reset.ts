@@ -16,6 +16,7 @@ export async function resetDatabase(): Promise<void> {
   const db = await getDatabase();
 
   // Read preserved settings before wipe
+  const paused=await getSetting('pauseAutoBackup')
   const preservedTheme = await getSetting('theme');
   const preservedFolder = await getSetting('backup_folder_uri');
 
@@ -23,6 +24,7 @@ export async function resetDatabase(): Promise<void> {
     // 1. Clear chat tables
     await db.execAsync('DELETE FROM messages;');
     await db.execAsync('DELETE FROM chats;');
+    await db.execAsync('DELETE FROM retired_photos;');
 
     // 2. Clear transactions
     await db.execAsync('DELETE FROM transactions;');
@@ -43,6 +45,7 @@ export async function resetDatabase(): Promise<void> {
 
     // 4. Reset settings table except preserved keys
     await db.execAsync('DELETE FROM settings;');
+    if(paused==='yes')await db.runAsync("INSERT INTO settings(key,value) VALUES('pauseAutoBackup','yes')")
     if (preservedTheme) {
       await db.runAsync('INSERT INTO settings (key, value) VALUES (?, ?);', 'theme', preservedTheme);
     }

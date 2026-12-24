@@ -2,7 +2,7 @@
  * SQLite Database Schema and Versioning for Varavuselavu.
  */
 
-export const CURRENT_SCHEMA_VERSION = 2;
+export const CURRENT_SCHEMA_VERSION = 3;
 
 export const SCHEMA_V1_STATEMENTS = [
   `CREATE TABLE IF NOT EXISTS categories (

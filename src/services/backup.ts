@@ -1,4 +1,7 @@
-import { Platform } from 'react-native';
+import { seal, unseal } from './encryption';
+import { getMemoriesDir, isManagedMemoryUri, getMemoryPhotoFilename } from './photos';
+import { randomUUID } from 'expo-crypto';
+import { Alert, Platform } from 'react-native';
 import * as FileSystemLegacy from 'expo-file-system/legacy';
 import * as FileSystemNew from 'expo-file-system';
 import * as DocumentPicker from 'expo-document-picker';
@@ -13,17 +16,9 @@ import {
   BackupDataSchema,
   BackupData,
 } from './backupTypes';
-import {
-  syncPhotosToBackupFolder,
-  restorePhotosFromBackupFolder,
-} from './photos';
+import { syncPhotosToBackupFolder, restorePhotosFromBackupFolder } from './photos';
 
-export {
-  BACKUP_FILE_NAME,
-  BACKUP_PREV_FILE_NAME,
-  BackupDataSchema,
-  BackupData,
-};
+export { BACKUP_FILE_NAME, BACKUP_PREV_FILE_NAME, BackupDataSchema, BackupData };
 
 // Access StorageAccessFramework from legacy or new expo-file-system
 const StorageAccessFramework =
@@ -40,15 +35,15 @@ let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
 /**
  * Triggers an automatic backup after data changes (debounced by default 3 seconds).
- * Automatically cancels if database has no transactions.
+ * Versioned files preserve earlier snapshots.
  */
 export function triggerAutoBackup(delayMs = 3000): void {
   if (debounceTimer) {
     clearTimeout(debounceTimer);
   }
   debounceTimer = setTimeout(() => {
-    executeBackup({ isAuto: true }).catch((err) => {
-      console.warn('Auto-backup background notice:', err?.message || err);
+    executeBackup({ isAuto: true }).then(result => {
+      if (!result.ok && !result.skipped) Alert.alert('Saved locally', 'Automatic backup failed. Check the folder and retry in Settings.');
     });
   }, delayMs);
 }
@@ -128,16 +123,14 @@ export async function exportDatabaseSnapshot(): Promise<BackupData> {
 
   await db.withTransactionAsync(async () => {
     const categories = await db.getAllAsync<any>(
-      'SELECT id, name, type, icon, color, sort_order, hidden FROM categories;'
+      'SELECT id, name, type, icon, color, sort_order, hidden FROM categories;',
     );
     const transactions = await db.getAllAsync<any>(
-      'SELECT id, type, amount, category_id, note, date, photo_uri, created_at, updated_at FROM transactions;'
+      'SELECT id, type, amount, category_id, note, date, photo_uri, created_at, updated_at FROM transactions;',
     );
-    const chats = await db.getAllAsync<any>(
-      'SELECT id, title, created_at, updated_at FROM chats;'
-    );
+    const chats = await db.getAllAsync<any>('SELECT id, title, created_at, updated_at FROM chats;');
     const messages = await db.getAllAsync<any>(
-      'SELECT id, chat_id, role, content, chart_json, created_at FROM messages;'
+      'SELECT id, chat_id, role, content, chart_json, created_at FROM messages;',
     );
 
     // Export non-sensitive settings (theme only)
@@ -153,6 +146,9 @@ export async function exportDatabaseSnapshot(): Promise<BackupData> {
       transactions,
       chats,
       messages,
+      actions: await db.getAllAsync(
+        "SELECT id,message_id,state,json_extract(payload,'$.kind') kind FROM panda_actions ORDER BY id DESC LIMIT 100",
+      ),
       settings,
     };
   });
@@ -166,178 +162,37 @@ export async function exportDatabaseSnapshot(): Promise<BackupData> {
 
 /**
  * Writes content to a file in a given folder (supports Android SAF and standard file systems).
- * Also maintains safety rotation with prev file and verifies read-back.
+ * New version per write. Never remove the previous file on provider failure.
  */
-async function writeBackupToFolder(
-  folderUri: string,
-  fileName: string,
-  jsonString: string,
-  options?: { rotatePrev?: boolean }
-): Promise<string> {
-  if (typeof jsonString !== 'string' || !jsonString) {
-    throw new Error('Backup content is invalid: expected non-empty JSON string');
-  }
-
-  const isSAF = folderUri.startsWith('content://') && StorageAccessFramework;
-
-  if (isSAF) {
-    // 1. Check existing files in folder
-    const files: string[] = (await StorageAccessFramework.readDirectoryAsync(folderUri)) || [];
-
-    // Helper to find file in SAF directory (matches plain, base without ext, and url-encoded)
-    const findUri = (name: string): string | undefined => {
-      const baseName = name.replace(/\.json$/i, '');
-      const encoded = encodeURIComponent(name);
-      const encodedBase = encodeURIComponent(baseName);
-      return files.find((u) => {
-        if (!u) return false;
-        const decoded = decodeURIComponent(u);
-        return (
-          u.endsWith(name) ||
-          u.endsWith(encoded) ||
-          u.includes(encoded) ||
-          u.includes(encodedBase) ||
-          decoded.endsWith(name) ||
-          decoded.includes(name) ||
-          decoded.includes(baseName)
-        );
-      });
-    };
-
-    const existingMainUri = findUri(fileName);
-
-    // 2. Rotate current -> prev if requested and existing file is valid
-    if (options?.rotatePrev && existingMainUri) {
-      try {
-        const oldContent = await StorageAccessFramework.readAsStringAsync(existingMainUri);
-        const cleanOld = oldContent.replace(/\0/g, '').trim();
-        if (cleanOld && cleanOld.includes('"varavuselavu"')) {
-          let prevUri = findUri(BACKUP_PREV_FILE_NAME);
-          if (prevUri) {
-            try {
-              await StorageAccessFramework.deleteAsync(prevUri);
-            } catch (delPrevErr) {
-              console.warn('Could not delete old prev backup before rotate:', delPrevErr);
-            }
-          }
-          // Android SAF createFileAsync expects name WITHOUT extension
-          const cleanPrevName = BACKUP_PREV_FILE_NAME.replace(/\.json$/i, '');
-          const newPrevUri = await StorageAccessFramework.createFileAsync(
-            folderUri,
-            cleanPrevName,
-            'application/json'
-          );
-          if (newPrevUri && typeof newPrevUri === 'string') {
-            await StorageAccessFramework.writeAsStringAsync(newPrevUri, cleanOld, {
-              encoding: (activeFs as any).EncodingType?.UTF8 || 'utf8',
-            });
-          }
-        }
-      } catch (rotateErr) {
-        console.warn('Rotation to previous backup failed:', rotateErr);
-      }
-    }
-
-    // 3. Write target file - delete existing file first so Android SAF creates a fresh, untruncated file
-    if (existingMainUri) {
-      try {
-        await StorageAccessFramework.deleteAsync(existingMainUri);
-      } catch (delMainErr) {
-        console.warn('Could not delete old backup before rewrite:', delMainErr);
-      }
-    }
-
-    // Android SAF createFileAsync expects name WITHOUT extension
-    const cleanFileName = fileName.replace(/\.json$/i, '');
-    const targetUri = await StorageAccessFramework.createFileAsync(
-      folderUri,
-      cleanFileName,
-      'application/json'
-    );
-
-    if (!targetUri || typeof targetUri !== 'string') {
-      throw new Error(`Failed to create or obtain file URI for "${fileName}" in backup folder`);
-    }
-
-    await StorageAccessFramework.writeAsStringAsync(targetUri, jsonString, {
-      encoding: (activeFs as any).EncodingType?.UTF8 || 'utf8',
-    });
-
-    // 4. Verify read-back (strip any null bytes and parse cleanly)
-    const rawReadBack = await StorageAccessFramework.readAsStringAsync(targetUri);
-    const readBack = (rawReadBack || '').replace(/\0/g, '').trim();
-    let parsed: any;
-    try {
-      parsed = JSON.parse(readBack);
-    } catch {
-      const firstBrace = readBack.indexOf('{');
-      const lastBrace = readBack.lastIndexOf('}');
-      if (firstBrace !== -1 && lastBrace !== -1 && lastBrace > firstBrace) {
-        parsed = JSON.parse(readBack.slice(firstBrace, lastBrace + 1));
-      }
-    }
-    if (!parsed || parsed.app !== 'varavuselavu') {
-      throw new Error('Backup write verification failed: corrupted output');
-    }
-
-    return targetUri;
-  } else {
-    // Standard File System fallback (iOS / Testing / App Storage)
-    const cleanDir = folderUri.endsWith('/') ? folderUri : `${folderUri}/`;
-    const targetPath = `${cleanDir}${fileName}`;
-    const prevPath = `${cleanDir}${BACKUP_PREV_FILE_NAME}`;
-
-    if (options?.rotatePrev) {
-      try {
-        const info = await (activeFs as any).getInfoAsync?.(targetPath);
-        if (info?.exists) {
-          const oldContent = await (activeFs as any).readAsStringAsync?.(targetPath);
-          if (oldContent) {
-            await (activeFs as any).writeAsStringAsync?.(prevPath, oldContent);
-          }
-        }
-      } catch (e) {
-        console.warn('Fallback rotation failed:', e);
-      }
-    }
-
-    await (activeFs as any).writeAsStringAsync?.(targetPath, jsonString);
-
-    // Verify read back
-    const rawReadBack = await (activeFs as any).readAsStringAsync?.(targetPath);
-    const readBack = (rawReadBack || '').replace(/\0/g, '').trim();
-    let parsed: any;
-    try {
-      parsed = JSON.parse(readBack);
-    } catch {
-      const firstBrace = readBack.indexOf('{');
-      const lastBrace = readBack.lastIndexOf('}');
-      if (firstBrace !== -1 && lastBrace !== -1 && lastBrace > firstBrace) {
-        parsed = JSON.parse(readBack.slice(firstBrace, lastBrace + 1));
-      }
-    }
-    if (!parsed || parsed.app !== 'varavuselavu') {
-      throw new Error('Backup write verification failed');
-    }
-
-    return targetPath;
-  }
+export async function writeBackupToFolder(folderUri: string, fileName: string, jsonString: string) {
+  const base = fileName.replace(/\.json$/i, '') + '-' + Date.now() + '-' + randomUUID();
+  const saf = folderUri.startsWith('content://');
+  const uri = saf
+    ? await StorageAccessFramework.createFileAsync(folderUri, base, 'application/json')
+    : folderUri.replace(/\/?$/, '/') + base + '.json';
+  if (!uri) throw Error('Could not create a new backup file.');
+  const fs = saf ? StorageAccessFramework : activeFs;
+  await fs.writeAsStringAsync(uri, jsonString, { encoding: 'utf8' });
+  if ((await readFileContentSafely(uri)) !== jsonString)
+    throw Error('Backup verification failed. Keep the previous copy.');
+  return base + '.json';
 }
 
 /**
  * Main execution logic for backing up the database.
  * Enforces:
  * - One backup at a time (queued)
- * - Skip backup when transactions = 0 (never overwrite good backup with empty one)
+ * - Skip empty manual exports
  * - Atomic write with previous copy preservation
  * - Read-back verification
  */
 export async function executeBackup(options?: {
   isAuto?: boolean;
+  password?: string;
 }): Promise<{ ok: boolean; skipped?: boolean; reason?: string; error?: string }> {
   // If already running, queue it and exit
   if (isBackingUp) {
-    hasQueuedBackup = true;
+    if (options?.isAuto) hasQueuedBackup = true;
     return { ok: false, skipped: true, reason: 'queued' };
   }
 
@@ -346,12 +201,14 @@ export async function executeBackup(options?: {
   try {
     const db = await getDatabase();
 
-    // 1. Check transaction count. NEVER back up or overwrite if 0 transactions!
+    if (options?.isAuto && (await getSetting('pauseAutoBackup')) === 'yes')
+      return { ok: false, skipped: true, reason: 'paused' };
+    // Versioned auto backups also represent deletion of the last record.
     const txRow = await db.getFirstAsync<{ count: number }>(
-      'SELECT COUNT(*) as count FROM transactions;'
+      'SELECT COUNT(*) as count FROM transactions;',
     );
     const count = txRow?.count || 0;
-    if (count === 0) {
+    if (count === 0 && !options?.isAuto) {
       return { ok: false, skipped: true, reason: 'no_transactions' };
     }
 
@@ -366,17 +223,30 @@ export async function executeBackup(options?: {
     if (!snapshot) {
       throw new Error('Database export returned empty snapshot');
     }
-    const jsonString = JSON.stringify(snapshot, null, 2);
-    if (!jsonString) {
-      throw new Error('Failed to serialize database snapshot');
+    BackupDataSchema.parse(snapshot);
+    if (options?.password) {
+      const photos: Record<string, string> = {};
+      for (const { photo_uri: uri } of snapshot.transactions) {
+        if (!uri) continue;
+        if (!isManagedMemoryUri(uri))
+          throw Error('Restore missing photos before encrypted export.');
+        photos[uri] = await FileSystemLegacy.readAsStringAsync(uri, {
+          encoding: FileSystemLegacy.EncodingType.Base64,
+        });
+      }
+      await writeBackupToFolder(
+        folderUri,
+        'varavuselavu-encrypted.json',
+        await seal(JSON.stringify({ ...snapshot, photos }), options.password),
+      );
+    } else {
+      const result = await syncPhotosToBackupFolder(
+        folderUri,
+        snapshot.transactions.map((t) => t.photo_uri),
+      );
+      if (result.failed) throw Error('Some memory photos could not be backed up.');
+      await writeBackupToFolder(folderUri, BACKUP_FILE_NAME, JSON.stringify(snapshot));
     }
-
-    // 4. Write and verify with rotation
-    await writeBackupToFolder(folderUri, BACKUP_FILE_NAME, jsonString, { rotatePrev: true });
-
-    // 4b. Incrementally copy any transaction memory photos to the backup folder
-    const photoUris = snapshot.transactions.map((t) => t.photo_uri);
-    await syncPhotosToBackupFolder(folderUri, photoUris);
 
     // 5. Update last_backup_at setting
     const now = Date.now();
@@ -384,7 +254,6 @@ export async function executeBackup(options?: {
 
     return { ok: true };
   } catch (err: any) {
-    console.error('Backup failed:', err);
     return { ok: false, error: err?.message || 'Failed to complete backup' };
   } finally {
     isBackingUp = false;
@@ -408,7 +277,7 @@ export async function executePreResetBackup(): Promise<{
   try {
     const db = await getDatabase();
     const txRow = await db.getFirstAsync<{ count: number }>(
-      'SELECT COUNT(*) as count FROM transactions;'
+      'SELECT COUNT(*) as count FROM transactions;',
     );
     if ((txRow?.count || 0) === 0) {
       return { ok: true, fileName: 'none' };
@@ -429,16 +298,17 @@ export async function executePreResetBackup(): Promise<{
       throw new Error('Failed to serialize database snapshot');
     }
 
-    await writeBackupToFolder(targetFolder, fileName, jsonString, { rotatePrev: false });
+    BackupDataSchema.parse(snapshot);
 
     if (targetFolder) {
-      await syncPhotosToBackupFolder(
+      const photos = await syncPhotosToBackupFolder(
         targetFolder,
-        snapshot.transactions.map((t) => t.photo_uri)
+        snapshot.transactions.map((t) => t.photo_uri),
       );
+      if (photos.failed) throw Error('Photo backup incomplete.');
     }
-
-    return { ok: true, fileName };
+    const savedName = await writeBackupToFolder(targetFolder, fileName, jsonString);
+    return { ok: true, fileName: savedName };
   } catch (err: any) {
     console.error('Pre-reset backup failed:', err);
     return { ok: false, error: err?.message || 'Failed to save pre-reset backup' };
@@ -509,7 +379,10 @@ async function readFileContentSafely(fileUri: string): Promise<string> {
  * - Re-runs migrations if schema is older
  * - Updates dataVersion store to refresh all UI
  */
-export async function restoreFromFile(fileUri: string): Promise<{
+export async function restoreFromFile(
+  fileUri: string,
+  password = '',
+): Promise<{
   ok: boolean;
   error?: string;
 }> {
@@ -544,6 +417,10 @@ export async function restoreFromFile(fileUri: string): Promise<{
       }
     }
 
+    if (rawJson?.encryption) {
+      if (!password) throw Error('Enter the backup passphrase in Settings before restoring.');
+      rawJson = JSON.parse(await unseal(rawJson, password));
+    }
     const parsed = BackupDataSchema.safeParse(rawJson);
     if (!parsed.success) {
       return {
@@ -553,6 +430,25 @@ export async function restoreFromFile(fileUri: string): Promise<{
     }
 
     const backup = parsed.data;
+    const dir = getMemoriesDir();
+    if (dir && backup.photos)
+      await FileSystemLegacy.makeDirectoryAsync(dir, { intermediates: true });
+    for (const tx of backup.transactions) {
+      if (!tx.photo_uri) continue;
+      const image = backup.photos?.[tx.photo_uri];
+      const name = getMemoryPhotoFilename(tx.photo_uri)!;
+      if (!dir) throw Error('No local memory directory available.');
+      if (image) {
+        tx.photo_uri = dir + 'tx_' + randomUUID() + '.' + name.split('.').pop();
+        await FileSystemLegacy.writeAsStringAsync(tx.photo_uri, image, {
+          encoding: FileSystemLegacy.EncodingType.Base64,
+        });
+      } else tx.photo_uri = dir + name;
+    }
+    for (const a of backup.actions ?? []) {
+      const message = backup.messages.find((m) => m.id === a.message_id)!;
+      message.content = 'Archived ' + a.kind + ' #' + a.id + ' · ' + a.state + ' (read only)';
+    }
 
     // 3. Database transactional restore
     const db = await getDatabase();
@@ -561,6 +457,7 @@ export async function restoreFromFile(fileUri: string): Promise<{
       // Clear existing records
       await db.execAsync('DELETE FROM messages;');
       await db.execAsync('DELETE FROM chats;');
+      await db.execAsync('DELETE FROM retired_photos;');
       await db.execAsync('DELETE FROM transactions;');
       await db.execAsync('DELETE FROM categories;');
 
@@ -575,7 +472,7 @@ export async function restoreFromFile(fileUri: string): Promise<{
           cat.icon,
           cat.color,
           cat.sort_order ?? 0,
-          cat.hidden ?? 0
+          cat.hidden ?? 0,
         );
       }
 
@@ -592,7 +489,7 @@ export async function restoreFromFile(fileUri: string): Promise<{
           tx.date,
           tx.photo_uri ?? null,
           tx.created_at || Date.now(),
-          tx.updated_at || Date.now()
+          tx.updated_at || Date.now(),
         );
       }
 
@@ -604,7 +501,7 @@ export async function restoreFromFile(fileUri: string): Promise<{
           chat.id,
           chat.title,
           chat.created_at,
-          chat.updated_at
+          chat.updated_at,
         );
       }
 
@@ -618,7 +515,7 @@ export async function restoreFromFile(fileUri: string): Promise<{
           msg.role,
           msg.content,
           msg.chart_json ?? null,
-          msg.created_at
+          msg.created_at,
         );
       }
 
@@ -627,7 +524,7 @@ export async function restoreFromFile(fileUri: string): Promise<{
         await db.runAsync(
           `INSERT INTO settings (key, value) VALUES ('theme', ?)
            ON CONFLICT(key) DO UPDATE SET value = excluded.value;`,
-          backup.settings.theme
+          backup.settings.theme,
         );
       }
     });
@@ -642,7 +539,7 @@ export async function restoreFromFile(fileUri: string): Promise<{
           await db.runAsync(
             'UPDATE transactions SET photo_uri = ? WHERE photo_uri = ?;',
             newUri,
-            oldUri
+            oldUri,
           );
         }
       }
@@ -651,12 +548,11 @@ export async function restoreFromFile(fileUri: string): Promise<{
     }
 
     // 4. Update UI stores
-    const { useDataStore } = await import('../store/dataStore');
+    const { useDataStore } = require('../store/dataStore') as typeof import('../store/dataStore');
     useDataStore.getState().bumpDataVersion({ skipAutoBackup: true });
 
     return { ok: true };
   } catch (err: any) {
-    console.error('Restore failed:', err);
     return { ok: false, error: err?.message || 'Restore process failed.' };
   }
 }
@@ -664,7 +560,7 @@ export async function restoreFromFile(fileUri: string): Promise<{
 /**
  * Opens document picker for user to select a backup file to restore.
  */
-export async function pickAndRestoreBackup(): Promise<{
+export async function pickAndRestoreBackup(password = ''): Promise<{
   ok: boolean;
   cancelled?: boolean;
   error?: string;
@@ -680,7 +576,7 @@ export async function pickAndRestoreBackup(): Promise<{
     }
 
     const file = res.assets[0];
-    return restoreFromFile(file.uri);
+    return restoreFromFile(file.uri, password);
   } catch (err: any) {
     console.error('File pick error:', err);
     return { ok: false, error: err?.message || 'Failed to select file.' };

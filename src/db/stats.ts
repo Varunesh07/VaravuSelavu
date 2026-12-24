@@ -1,3 +1,4 @@
+import {series} from './analytics'
 import { getDatabase } from './index';
 import { TransactionWithCategory } from './transactions';
 import { paiseToRupees } from '../utils/money';
@@ -107,7 +108,7 @@ export async function getTopCategories(limit = 4): Promise<TopCategoryStat[]> {
 /**
  * Returns recent transactions for the Home feed.
  */
-export async function getRecentTransactions(limit = 5): Promise<TransactionWithCategory[]> {
+export async function getRecentTransactions(limit = 5,from="0001-01-01",to="9999-12-31"): Promise<TransactionWithCategory[]> {
   const db = await getDatabase();
   return db.getAllAsync<TransactionWithCategory>(
     `SELECT t.*, 
@@ -117,9 +118,9 @@ export async function getRecentTransactions(limit = 5): Promise<TransactionWithC
             c.hidden as category_hidden
      FROM transactions t
      JOIN categories c ON t.category_id = c.id
-     ORDER BY t.date DESC, t.id DESC
+     WHERE t.date BETWEEN ? AND ? ORDER BY t.date DESC, t.id DESC
      LIMIT ?;`,
-    limit
+    from,to,limit
   );
 }
 
@@ -248,23 +249,10 @@ export async function getBarChartData(
   }
 
   if (period === 'month') {
-    // Group month into 4 or 5 weeks
-    const ym = getCurrentYearMonth();
-    const rows = await db.getAllAsync<{ date: string; amount: number }>(
-      `SELECT date, amount FROM transactions WHERE type = 'out' AND date LIKE ?;`,
-      `${ym}-%`
-    );
-
-    const weekBuckets: number[] = [0, 0, 0, 0, 0];
-    for (const r of rows) {
-      const dayNum = parseInt(r.date.split('-')[2], 10);
-      const weekIndex = Math.min(Math.floor((dayNum - 1) / 7), 4);
-      weekBuckets[weekIndex] += r.amount;
-    }
-
-    return weekBuckets.map((paise, idx) => ({
-      value: paiseToRupees(paise),
-      label: `W${idx + 1}`,
+    const {from,to}=getMonthRange(getCurrentYearMonth())
+    return (await series(from,to,'week')).map(p=>({
+      value:paiseToRupees(p.expense),
+      label:p.label.slice(5),
       frontColor: barColor,
     }));
   }

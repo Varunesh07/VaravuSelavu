@@ -1,3 +1,4 @@
+import { receiptPreview } from '../../src/utils/actionDisplay';
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   View,
@@ -123,7 +124,7 @@ export default function ChatsScreen() {
             style={[typography.caption, { color: colors.textMuted, marginTop: 3 }]}
             numberOfLines={1}
           >
-            {item.last_message || 'Tap to chat with Panda'}
+            {receiptPreview(item.last_message || 'Tap to chat with Panda')}
           </Text>
         </View>
 

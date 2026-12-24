@@ -4,6 +4,15 @@ Varavuselavu is a personal finance tracker for Android. Record income and expens
 
 **[Download the Android APK](https://github.com/Varunesh07/VaravuSelavu/releases/latest)** · [Meet Panda](#meet-panda) · [Developer setup](#developer-setup)
 
+## 1.1.0 local release candidate
+
+The download above points to the latest published release. This upgrade is pending signed Android verification. See the [engineering report](docs/upgrade-1.1.0.md).
+
+- **Home** lets you choose 7 days, 30 days, this month, last month, three calendar months through today, or custom dates up to 366 days. Tap a graph for exact values. Period net cash flow excludes earlier transactions. All-time recorded balance includes them.
+- **Chats** accepts requests such as “Spent 120 for lunch and 40 for tea.” Check each proposal, edit or remove items, then confirm or cancel. For changes and deletions, check the original record first. Only a committed local receipt confirms a change. Undo is available on retained receipts if the affected records still match.
+- **Voice entry** on Home opens the chat microphone. Choose English or Tamil and grant microphone access. On-device recognition requires device and language support. Android provider mode may send audio online. Edit the transcript before sending it to Panda. Groq requires connectivity and a key. You can always use Add offline.
+- **Backups** use separate versioned files. Retain the newest verified copy and its memory photos. Manage older files yourself. In Settings enter a passphrase of at least 12 characters before manual export to include photos and encrypt the backup. Enter it again before restoring through Settings. Lost passphrases cannot be recovered. Automatic and pre-reset copies remain plain. Pause automatic backups in Settings if needed. Restored proposals and receipts are read-only. Local undo history stays on the original installation.
+
 ## Install on Android
 
 1. Open the [latest GitHub release](https://github.com/Varunesh07/VaravuSelavu/releases/latest) on your phone.
@@ -39,7 +48,7 @@ For example, with ₹10,000 in income, Panda starts pleading at ₹6,000 spent a
 
 Open **Settings → Groq API Key**, enter your own Groq key, and save it. Then open **Chats** and ask a question like “Which category did I spend the most on this month?”
 
-Chat requires an internet connection. Your questions and relevant financial data may be sent to Groq to generate answers. You can leave the key unset and still record transactions, view charts, and manage backups.
+Chat requires an internet connection. Your messages, recent chat context, category names and relevant financial data may be sent to Groq to generate answers. You can leave the key unset and still record transactions, view charts, and manage backups.
 
 ## Data and backups
 
@@ -53,7 +62,7 @@ The app uses Expo SDK 58, React Native 0.88, TypeScript, Expo Router, and Zustan
 
 ### Run on Android
 
-Install Git, Node.js 22.13+ in the 22.x series or 24.3+ in the 24.x series, npm, JDK 17, and Android Studio with the Android SDK and platform tools. Set `ANDROID_HOME` to your SDK directory and add its `platform-tools` directory to your PATH.
+Install Git, Node.js 22.19.0 (the CI version), npm, JDK 17, and Android Studio with the Android SDK and platform tools. Set `ANDROID_HOME` to your SDK directory and add its `platform-tools` directory to your PATH.
 
 ```sh
 git clone https://github.com/Varunesh07/VaravuSelavu.git

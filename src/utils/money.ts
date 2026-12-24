@@ -13,30 +13,10 @@
  *   "1,234.50" -> 123450
  */
 export function toPaise(input: string | number): number {
-  if (typeof input === 'number') {
-    if (isNaN(input) || !isFinite(input)) return 0;
-    return Math.round(input * 100);
-  }
-
-  if (!input || typeof input !== 'string') return 0;
-
-  // Remove commas, spaces, currency symbols
-  const clean = input.replace(/[₹,\s]/g, '').trim();
-  if (!clean) return 0;
-
-  const parts = clean.split('.');
-  const wholePart = parseInt(parts[0] || '0', 10);
-  if (isNaN(wholePart)) return 0;
-
-  let fractionPart = 0;
-  if (parts.length > 1) {
-    // Pad or trim fraction to exactly 2 digits
-    const fractionStr = (parts[1] + '00').slice(0, 2);
-    fractionPart = parseInt(fractionStr, 10);
-  }
-
-  const sign = wholePart < 0 || clean.startsWith('-') ? -1 : 1;
-  return Math.abs(wholePart) * 100 * sign + fractionPart * sign;
+  const match = /^₹?\s*(\d+|\d{1,2}(?:,\d{2})*,\d{3})(?:\.(\d{1,2}))?$/.exec(String(input).trim());
+  if (!match) return 0;
+  const value = Number(match[1].replace(/,/g, '') + (match[2] ?? '').padEnd(2, '0'));
+  return Number.isSafeInteger(value) && value > 0 ? value : 0;
 }
 
 /**

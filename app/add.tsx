@@ -1,3 +1,4 @@
+import {shift} from '../src/db/analytics'
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   View,
@@ -117,7 +118,7 @@ export default function AddTransactionScreen() {
           const tx = await getTransactionById(editId);
           if (tx && isMounted) {
             setType(tx.type);
-            setAmountStr(paiseToRupees(tx.amount).toString());
+            setAmountStr(Math.floor(tx.amount/100)+'.'+String(tx.amount%100).padStart(2,'0'));
             setSelectedCategoryId(tx.category_id);
             setNote(tx.note || '');
             setDateStr(tx.date);
@@ -229,8 +230,7 @@ export default function AddTransactionScreen() {
   };
 
   // Form validation
-  const amountNumber = parseFloat(amountStr);
-  const isValidAmount = !isNaN(amountNumber) && amountNumber > 0;
+  const isValidAmount = toPaise(amountStr) > 0;
   const canSave = isValidAmount && selectedCategoryId !== null && !isSubmitting;
 
   // Save handler with synchronous double-tap block and error recovery
@@ -240,7 +240,7 @@ export default function AddTransactionScreen() {
     setIsSubmitting(true);
 
     try {
-      const amountPaise = toPaise(amountNumber);
+      const amountPaise = toPaise(amountStr);
 
       // Persist newly selected photo into app storage only on save
       let finalPhotoUri: string | null = photoUri;
@@ -442,10 +442,7 @@ export default function AddTransactionScreen() {
               <TextInput
                 value={amountStr}
                 onChangeText={(val) => {
-                  // Only allow digits and at most one decimal point with 2 decimals
-                  if (/^\d*\.?\d{0,2}$/.test(val)) {
-                    setAmountStr(val);
-                  }
+                  if (/^[₹\d,.\s]*$/.test(val)) setAmountStr(val)
                 }}
                 onFocus={() => {
                   isNoteFocusedRef.current = false;
@@ -541,12 +538,12 @@ export default function AddTransactionScreen() {
                   {
                     backgroundColor:
                       dateStr ===
-                      new Date(Date.now() - 86400000).toISOString().split('T')[0]
+                      shift(getTodayDateString(),-1)
                         ? colors.primary
                         : colors.card,
                     borderColor:
                       dateStr ===
-                      new Date(Date.now() - 86400000).toISOString().split('T')[0]
+                      shift(getTodayDateString(),-1)
                         ? colors.primary
                         : colors.border,
                   },
@@ -558,12 +555,12 @@ export default function AddTransactionScreen() {
                     {
                       color:
                         dateStr ===
-                        new Date(Date.now() - 86400000).toISOString().split('T')[0]
+                        shift(getTodayDateString(),-1)
                           ? '#FFFFFF'
                           : colors.text,
                       fontWeight:
                         dateStr ===
-                        new Date(Date.now() - 86400000).toISOString().split('T')[0]
+                        shift(getTodayDateString(),-1)
                           ? '700'
                           : '500',
                     },

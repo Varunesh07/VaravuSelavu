@@ -1,3 +1,4 @@
+import {getDatabase} from '../db'
 import { Alert } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import * as FileSystemLegacy from 'expo-file-system/legacy';
@@ -50,7 +51,7 @@ export function getMimeTypeForFilename(fileName: string): string {
   return 'image/jpeg';
 }
 
-function getMemoriesDir(): string | null {
+export function getMemoriesDir(): string | null {
   const docDir: string | undefined =
     (FileSystemLegacy as any)?.documentDirectory ||
     (FileSystemNew as any)?.documentDirectory ||
@@ -65,7 +66,7 @@ function getMemoriesDir(): string | null {
 export function isManagedMemoryUri(uri?: string | null): boolean {
   if (!uri) return false;
   const dir = getMemoriesDir();
-  return !!dir && uri.startsWith(dir);
+  return !!dir && uri.startsWith(dir) && /^[a-zA-Z0-9_-]+\.[a-zA-Z0-9]+$/.test(uri.slice(dir.length));
 }
 
 /**
@@ -219,7 +220,7 @@ export async function syncPhotosToBackupFolder(
 
       const info = await fsAny?.getInfoAsync?.(localUri);
       if (!info?.exists) {
-        skipped++;
+        failed++;
         continue;
       }
 
@@ -250,6 +251,10 @@ export async function syncPhotosToBackupFolder(
         await StorageAccessFramework.writeAsStringAsync(destUri, base64, {
           encoding: base64Encoding,
         });
+        if(await StorageAccessFramework.readAsStringAsync(destUri,{encoding:base64Encoding})!==base64){
+          failed++
+          continue
+        }
         safFiles.push(destUri);
         copied++;
       } else {
@@ -371,4 +376,16 @@ export async function restorePhotosFromBackupFolder(
   }
 
   return restoredMap;
+}
+
+/** Only remove files after their undo receipt has expired and no live row needs them. */
+export async function cleanRetiredPhotos(){
+  const db=await getDatabase()
+  const rows=await db.getAllAsync<{uri:string}>('SELECT uri FROM retired_photos')
+  for(const {uri} of rows){
+    const used=await db.getFirstAsync(`SELECT 1 FROM transactions WHERE photo_uri=? UNION ALL
+      SELECT 1 FROM panda_actions WHERE state='committed' AND json_extract(payload,'$.before[0].photo_uri')=? LIMIT 1`,uri,uri)
+    if(!used&&isManagedMemoryUri(uri))await fsAny.deleteAsync(uri,{idempotent:true})
+    await db.runAsync('DELETE FROM retired_photos WHERE uri=?',uri)
+  }
 }

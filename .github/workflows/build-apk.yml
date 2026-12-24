@@ -21,7 +21,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22.19.0
           cache: 'npm'
 
       - name: Set up Java
@@ -37,7 +37,13 @@ jobs:
         run: npm ci --legacy-peer-deps
 
       - name: Run unit tests
-        run: npm test --if-present
+        run: |
+          npm test -- --runInBand
+          npx tsc --noEmit
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            test "$GITHUB_REF_NAME" = "v$(node -p "require('./package.json').version")"
+          fi
+          echo "VERSION_CODE=$((110 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
 
       - name: Prebuild Android project
         run: npx expo prebuild --platform android --no-install
@@ -54,7 +60,6 @@ jobs:
 
       - name: Build Android Release APK
         env:
-          VERSION_CODE: ${{ github.run_number }}
           KEYSTORE_PATH: ${{ env.KEYSTORE_PATH }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
@@ -69,22 +74,22 @@ jobs:
           mkdir -p build-output
           APK_PATH=$(find android/app/build/outputs/apk -name "*.apk" | head -n 1)
           if [ -f "$APK_PATH" ]; then
-            TAG_OR_RUN="${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v1.0.0-{0}', github.run_number) }}"
+            TAG_OR_RUN="${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v1.1.0-{0}', github.run_number) }}"
             cp "$APK_PATH" "build-output/Varavuselavu-${TAG_OR_RUN}.apk"
           fi
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ startsWith(github.ref, 'refs/tags/') && format('Varavuselavu-{0}', github.ref_name) || format('Varavuselavu-v1.0.0-{0}', github.run_number) }}
+          name: ${{ startsWith(github.ref, 'refs/tags/') && format('Varavuselavu-{0}', github.ref_name) || format('Varavuselavu-v1.1.0-{0}', github.run_number) }}
           path: build-output/*.apk
           retention-days: 14
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v1.0.0-{0}', github.run_number) }}
-          name: ${{ startsWith(github.ref, 'refs/tags/') && format('Varavuselavu {0}', github.ref_name) || format('Varavuselavu v1.0.0 (Build {0})', github.run_number) }}
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v1.1.0-{0}', github.run_number) }}
+          name: ${{ startsWith(github.ref, 'refs/tags/') && format('Varavuselavu {0}', github.ref_name) || format('Varavuselavu v1.1.0 (Build {0})', github.run_number) }}
           files: build-output/*.apk
           draft: false
           prerelease: false
