@@ -2,7 +2,7 @@
   "expo": {
     "name": "Varavuselavu",
     "slug": "varavuselavu",
-    "version": "1.0.1",
+    "version": "1.1.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "scheme": "varavuselavu",
@@ -19,7 +19,7 @@
     },
     "android": {
       "package": "com.varunesh.varavuselavu",
-      "versionCode": 1,
+      "versionCode": 110,
       "softwareKeyboardLayoutMode": "resize",
       "adaptiveIcon": {
         "backgroundColor": "#7C3AED",
@@ -30,6 +30,7 @@
     },
     "plugins": [
       "expo-router",
+      "expo-speech-recognition",
       "expo-sqlite",
       "expo-secure-store",
       "expo-sharing",

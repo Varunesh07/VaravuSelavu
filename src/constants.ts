@@ -1,7 +1,7 @@
-export const APP_VERSION = '1.0.0';
+export const APP_VERSION = '1.1.0';
 export const APP_NAME = 'Varavuselavu';
 
-export const GROQ_MODEL = 'llama-3.1-8b-instant';
+export const GROQ_MODEL = 'openai/gpt-oss-120b';
 export const GROQ_API_URL = 'https://api.groq.com/openai/v1/chat/completions';
 
 export interface DefaultCategory {
@@ -27,3 +27,5 @@ export const DEFAULT_CATEGORIES: DefaultCategory[] = [
   { name: 'Others', type: 'out', icon: 'ellipsis-horizontal', color: '#94A3B8', sortOrder: 10 },
 ];
 
+
+export const GROQ_FALLBACK_MODEL = 'openai/gpt-oss-20b';

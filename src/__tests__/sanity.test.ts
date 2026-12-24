@@ -4,7 +4,8 @@ import { lightColors, darkColors } from '../theme/colors';
 describe('Sanity & Configuration Tests', () => {
   it('has correct app metadata', () => {
     expect(APP_NAME).toBe('Varavuselavu');
-    expect(APP_VERSION).toBe('1.0.0');
+    expect(APP_VERSION).toBe(require('../../app.json').expo.version);
+    expect(APP_VERSION).toBe(require('../../package.json').version);
   });
 
   it('has 10 default categories defined', () => {

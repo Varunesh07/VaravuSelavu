@@ -43,12 +43,12 @@ export function BalanceCard({
     >
       {/* Top Label */}
       <View style={styles.topRow}>
-        <Text style={[typography.caption, styles.label]}>NET BALANCE</Text>
+        <Text style={[typography.caption, styles.label]}>PERIOD NET CASH FLOW</Text>
         <Ionicons name="wallet-outline" size={20} color="rgba(255, 255, 255, 0.7)" />
       </View>
 
       {/* Big Balance Number */}
-      <Text style={[typography.bigNumber, styles.balanceAmount]}>
+      <Text adjustsFontSizeToFit numberOfLines={1} style={[typography.bigNumber, styles.balanceAmount]}>
         {netPaise < 0 ? '− ' : ''}
         {formatINR(Math.abs(netPaise))}
       </Text>

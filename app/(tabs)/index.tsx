@@ -1,27 +1,18 @@
+import { TextInput } from 'react-native';
 import React, { useState, useEffect } from 'react';
 import { View, Text, StyleSheet, ScrollView, RefreshControl } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTheme } from '../../src/theme';
 import { useDataStore } from '../../src/store/dataStore';
-import {
-  AllTimeTotals,
-  TopCategoryStat,
-  ChartPeriod,
-  PieChartSlice,
-  BarChartItem,
-  LineChartPoint,
-  getAllTimeTotals,
-  getTopCategories,
-  getRecentTransactions,
-  getPieChartData,
-  getBarChartData,
-  getLineChartData,
-} from '../../src/db/stats';
-import { TransactionWithCategory } from '../../src/db/transactions';
+import { dashboard, Dashboard, periods, validPeriod } from '../../src/db/dashboard';
+import { getSetting, setSetting } from '../../src/services/settings';
+import { PeriodCharts } from '../../src/components/PeriodCharts';
+import { formatINR } from '../../src/utils/money';
+import { router, useFocusEffect } from 'expo-router';
+import { createChat } from '../../src/db/chats';
+import { Pressable, Alert } from 'react-native';
 import { BalanceCard } from '../../src/components/BalanceCard';
 import { PandaBanner } from '../../src/components/PandaBanner';
-import { CategoryTiles } from '../../src/components/CategoryTiles';
-import { ChartCard } from '../../src/components/ChartCard';
 import { RecentTransactions } from '../../src/components/RecentTransactions';
 import { BackupReminderCard } from '../../src/components/BackupReminderCard';
 import { FirstLaunchRestoreModal } from '../../src/components/FirstLaunchRestoreModal';
@@ -31,65 +22,75 @@ export default function HomeScreen() {
   const { colors, typography, spacing } = useTheme();
   const dataVersion = useDataStore((s) => s.dataVersion);
 
-  const [period, setPeriod] = useState<ChartPeriod>('month');
-  const [refreshing, setRefreshing] = useState(false);
-
-  // Data states
-  const [totals, setTotals] = useState<AllTimeTotals>({
-    totalIncomePaise: 0,
-    totalExpensePaise: 0,
-    netPaise: 0,
-  });
-  const [topCategories, setTopCategories] = useState<TopCategoryStat[]>([]);
-  const [recentTransactions, setRecentTransactions] = useState<TransactionWithCategory[]>([]);
-  const [pieData, setPieData] = useState<PieChartSlice[]>([]);
-  const [barData, setBarData] = useState<BarChartItem[]>([]);
-  const [lineData, setLineData] = useState<LineChartPoint[]>([]);
-
-  // Load home data
-  const loadHomeData = async () => {
-    try {
-      const [
-        allTotals,
-        topCats,
-        recentTxs,
-        pie,
-        bar,
-        line,
-      ] = await Promise.all([
-        getAllTimeTotals(),
-        getTopCategories(4),
-        getRecentTransactions(5),
-        getPieChartData(period),
-        getBarChartData(period, colors.primary),
-        getLineChartData(period),
-      ]);
-
-      setTotals(allTotals);
-      setTopCategories(topCats);
-      setRecentTransactions(recentTxs);
-      setPieData(pie);
-      setBarData(bar);
-      setLineData(line);
-    } catch (err) {
-      console.error('Failed to load home data:', err);
+  const [custom, showCustom] = useState(false);
+  const [start, setStart] = useState('');
+  const [end, setEnd] = useState('');
+  const selectPeriod = (p: string) => {
+    if (!validPeriod(p)) {
+      Alert.alert('Use YYYY-MM-DD dates in order, up to 366 days.');
+      return;
     }
+    showCustom(false);
+    if (period === p) return;
+    setData(undefined);
+    setPeriod(p);
+    setSetting('dashboardPeriod', p).catch(() =>
+      Alert.alert('Period preference could not be saved'),
+    );
   };
-
+  const [period, setPeriod] = useState('');
+  const [data, setData] = useState<Dashboard>();
+  const [refreshing, setRefreshing] = useState(false);
+  const [revision, reload] = useState(0);
+  const [error, setError] = useState(false);
   useEffect(() => {
-    loadHomeData();
-  }, [dataVersion, period]);
-
-  const onRefresh = async () => {
+    getSetting('dashboardPeriod')
+      .then((p) => setPeriod(p && validPeriod(p) ? p : periods[2]))
+      .catch(() => setPeriod(periods[2]));
+  }, []);
+  useFocusEffect(
+    React.useCallback(() => {
+      reload((n) => n + 1);
+    }, []),
+  );
+  useEffect(() => {
+    if (!period) return;
+    let live = true;
+    setError(false);
+    dashboard(period)
+      .then((d) => {
+        if (live) setData(d);
+      })
+      .catch(() => {
+        if (live) setError(true);
+      })
+      .finally(() => {
+        if (live) setRefreshing(false);
+      });
+    return () => {
+      live = false;
+    };
+  }, [dataVersion, period, revision]);
+  const onRefresh = () => {
     setRefreshing(true);
-    await loadHomeData();
-    setRefreshing(false);
+    reload((n) => n + 1);
+  };
+  const voice = async () => {
+    try {
+      const id = await createChat('Voice entry');
+      router.push({ pathname: '/chat/[id]', params: { id: String(id), voice: '1' } });
+    } catch {
+      Alert.alert('Unable to open voice entry');
+    }
   };
 
   const todayStr = getTodayDateString();
 
   return (
-    <SafeAreaView style={[styles.container, { backgroundColor: colors.background }]} edges={['top']}>
+    <SafeAreaView
+      style={[styles.container, { backgroundColor: colors.background }]}
+      edges={['top']}
+    >
       <FirstLaunchRestoreModal />
       <ScrollView
         style={styles.scroll}
@@ -112,38 +113,93 @@ export default function HomeScreen() {
               {formatDisplayDate(todayStr, { showTodayText: true })}
             </Text>
           </View>
+          <Pressable accessibilityRole="button" style={{ paddingVertical: 14 }} onPress={voice}>
+            <Text style={{ color: colors.primary, fontWeight: '700' }}>Voice entry</Text>
+          </Pressable>
         </View>
 
         {/* Gentle Backup Folder Reminder Card */}
         <BackupReminderCard />
 
-        {/* 1. BalanceCard (Purple wave gradient with usage bar logic) */}
-        <BalanceCard
-          totalIncomePaise={totals.totalIncomePaise}
-          totalExpensePaise={totals.totalExpensePaise}
-          netPaise={totals.netPaise}
-        />
-
-        {/* 2. Panda Mascot Greeting Banner */}
-        <PandaBanner
-          totalIncomePaise={totals.totalIncomePaise}
-          totalExpensePaise={totals.totalExpensePaise}
-        />
-
-        {/* 3. Top 4 Category Quick Tiles */}
-        <CategoryTiles categories={topCategories} />
-
-        {/* 4. Switchable ChartCard (Pie / Bar / Line with Week / Month / Year) */}
-        <ChartCard
-          period={period}
-          onPeriodChange={setPeriod}
-          pieData={pieData}
-          barData={barData}
-          lineData={lineData}
-        />
-
-        {/* 5. Recent 5 Transactions */}
-        <RecentTransactions transactions={recentTransactions} />
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 12 }}>
+          {periods.map((p) => (
+            <Pressable
+              key={p}
+              accessibilityRole="button"
+              accessibilityState={{ selected: p === period }}
+              onPress={() => selectPeriod(p)}
+              style={{
+                backgroundColor: p === period ? colors.primary : colors.card,
+                borderRadius: 14,
+                padding: 13,
+              }}
+            >
+              <Text style={{ color: p === period ? 'white' : colors.text }}>{p}</Text>
+            </Pressable>
+          ))}
+          <Pressable
+            onPress={() => {
+              setStart(data?.from ?? todayStr);
+              setEnd(data?.to ?? todayStr);
+              showCustom(!custom);
+            }}
+            style={{ padding: 13 }}
+          >
+            <Text style={{ color: colors.primary, fontWeight: '700' }}>Custom dates</Text>
+          </Pressable>
+        </View>
+        {custom && (
+          <View
+            style={{
+              padding: 12,
+              backgroundColor: colors.card,
+              borderRadius: 12,
+              marginBottom: 10,
+            }}
+          >
+            <Text style={{ color: colors.text }}>From and to · YYYY-MM-DD</Text>
+            <TextInput
+              accessibilityLabel="Start date"
+              style={{ color: colors.text, minHeight: 46 }}
+              value={start}
+              onChangeText={setStart}
+            />
+            <TextInput
+              accessibilityLabel="End date"
+              style={{ color: colors.text, minHeight: 46 }}
+              value={end}
+              onChangeText={setEnd}
+            />
+            <Pressable
+              style={{ paddingVertical: 14 }}
+              onPress={() => selectPeriod(start + '/' + end)}
+            >
+              <Text style={{ color: colors.primary }}>Apply dates</Text>
+            </Pressable>
+          </View>
+        )}
+        {error ? (
+          <Text style={{ color: colors.expense }}>Could not load totals. Pull down to retry.</Text>
+        ) : !data ? (
+          <Text style={{ color: colors.text }}>Loading…</Text>
+        ) : (
+          <>
+            <Text style={{ color: colors.textMuted, marginBottom: 10 }}>
+              {data.from} – {data.to}
+            </Text>
+            <BalanceCard
+              totalIncomePaise={data.income}
+              totalExpensePaise={data.expense}
+              netPaise={data.net}
+            />
+            <Text style={{ color: colors.text, marginBottom: 12 }}>
+              All-time recorded balance · {formatINR(data.all)}
+            </Text>
+            <PandaBanner totalIncomePaise={data.income} totalExpensePaise={data.expense} />
+            <PeriodCharts key={period} data={data} />
+            <RecentTransactions transactions={data.recent} />
+          </>
+        )}
       </ScrollView>
     </SafeAreaView>
   );
@@ -162,6 +218,7 @@ const styles = StyleSheet.create({
   },
   header: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'space-between',
     alignItems: 'center',
     marginBottom: 16,

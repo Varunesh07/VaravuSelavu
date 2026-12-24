@@ -1,3 +1,6 @@
+import { getTodayDateString } from '../utils/dates';
+import { series, unitFor } from '../db/analytics';
+import { toPaise } from '../utils/money';
 import { getDatabase } from '../db';
 import { paiseToRupees } from '../utils/money';
 import {
@@ -30,29 +33,37 @@ export interface ChartSnapshot {
  */
 export async function executeToolCall(
   name: string,
-  rawArgs: Record<string, any>
+  rawArgs: Record<string, any>,
 ): Promise<{ result: any; chartSnapshot?: ChartSnapshot }> {
-  switch (name) {
-    case 'get_spending_summary':
-      return { result: await executeSpendingSummary(rawArgs) };
+  try {
+    switch (name) {
+      case 'get_spending_summary':
+        return { result: await executeSpendingSummary(rawArgs) };
 
-    case 'get_category_breakdown':
-      return { result: await executeCategoryBreakdown(rawArgs) };
+      case 'get_category_breakdown':
+        return { result: await executeCategoryBreakdown(rawArgs) };
 
-    case 'get_trend':
-      return { result: await executeTrend(rawArgs) };
+      case 'get_trend':
+        return { result: await executeTrend(rawArgs) };
 
-    case 'get_transactions':
-      return { result: await executeTransactions(rawArgs) };
+      case 'search_transactions':
+        return { result: await executeTransactions(rawArgs, true) };
+      case 'get_transactions':
+        return { result: await executeTransactions(rawArgs) };
 
-    case 'compare_periods':
-      return { result: await executeComparePeriods(rawArgs) };
+      case 'compare_periods':
+        return { result: await executeComparePeriods(rawArgs) };
 
-    case 'show_chart':
-      return await executeShowChart(rawArgs);
+      case 'show_chart':
+        return await executeShowChart(rawArgs);
 
-    default:
-      return { result: { error: `Unknown tool: ${name}` } };
+      default:
+        return { result: { error: `Unknown tool: ${name}` } };
+    }
+  } catch {
+    return {
+      result: { error: 'Invalid arguments or unavailable data. Check dates, amount and filters.' },
+    };
   }
 }
 
@@ -60,12 +71,8 @@ export async function executeToolCall(
  * Tool 1: get_spending_summary
  */
 export async function executeSpendingSummary(rawArgs: any) {
-  const parsed = SpendingSummaryArgsSchema.safeParse(rawArgs);
-  const { from, to, adjustedNote } = normalizeDateRange(
-    parsed.success ? parsed.data.from || undefined : undefined,
-    parsed.success ? parsed.data.to || undefined : undefined
-  );
-
+  const args = SpendingSummaryArgsSchema.parse(rawArgs);
+  const { from, to, adjustedNote } = range(args.from, args.to);
   const db = await getDatabase();
 
   const totals = await db.getAllAsync<{ type: 'in' | 'out'; total: number; count: number }>(
@@ -74,7 +81,7 @@ export async function executeSpendingSummary(rawArgs: any) {
      WHERE date >= ? AND date <= ?
      GROUP BY type;`,
     from,
-    to
+    to,
   );
 
   let totalInPaise = 0;
@@ -97,14 +104,13 @@ export async function executeSpendingSummary(rawArgs: any) {
      ORDER BY total DESC
      LIMIT 3;`,
     from,
-    to
+    to,
   );
 
   const top3 = topCats.map((c) => ({
     category: c.name,
     total_rupees: paiseToRupees(c.total),
-    percent_of_spending:
-      totalOutPaise > 0 ? Math.round((c.total / totalOutPaise) * 100) : 0,
+    percent_of_spending: totalOutPaise > 0 ? Math.round((c.total / totalOutPaise) * 100) : 0,
   }));
 
   const netSavingsPaise = totalInPaise - totalOutPaise;
@@ -116,7 +122,10 @@ export async function executeSpendingSummary(rawArgs: any) {
     total_income_rupees: paiseToRupees(totalInPaise),
     total_spent_rupees: paiseToRupees(totalOutPaise),
     net_savings_rupees: paiseToRupees(netSavingsPaise),
-    balance_change: netSavingsPaise >= 0 ? `+₹${paiseToRupees(netSavingsPaise)}` : `−₹${paiseToRupees(Math.abs(netSavingsPaise))}`,
+    balance_change:
+      netSavingsPaise >= 0
+        ? `+₹${paiseToRupees(netSavingsPaise)}`
+        : `−₹${paiseToRupees(Math.abs(netSavingsPaise))}`,
     transaction_count: txCount,
     top_3_expense_categories: top3,
     has_data: txCount > 0,
@@ -127,9 +136,8 @@ export async function executeSpendingSummary(rawArgs: any) {
  * Tool 2: get_category_breakdown
  */
 export async function executeCategoryBreakdown(rawArgs: any) {
-  const parsed = CategoryBreakdownArgsSchema.safeParse(rawArgs);
-  const args = parsed.success ? parsed.data : { from: undefined, to: undefined, type: 'expense' as const };
-  const { from, to, adjustedNote } = normalizeDateRange(args.from || undefined, args.to || undefined);
+  const args = CategoryBreakdownArgsSchema.parse(rawArgs);
+  const { from, to, adjustedNote } = range(args.from || undefined, args.to || undefined);
   const dbType = args.type === 'income' ? 'in' : 'out';
 
   const db = await getDatabase();
@@ -140,7 +148,7 @@ export async function executeCategoryBreakdown(rawArgs: any) {
      WHERE type = ? AND date >= ? AND date <= ?;`,
     dbType,
     from,
-    to
+    to,
   );
   const overallTotal = totalRow?.total || 0;
 
@@ -153,7 +161,7 @@ export async function executeCategoryBreakdown(rawArgs: any) {
      ORDER BY total DESC;`,
     dbType,
     from,
-    to
+    to,
   );
 
   const categories = rows.map((r) => ({
@@ -178,154 +186,116 @@ export async function executeCategoryBreakdown(rawArgs: any) {
  * Tool 3: get_trend
  */
 export async function executeTrend(rawArgs: any) {
-  const parsed = TrendArgsSchema.safeParse(rawArgs);
-  const args = parsed.success
-    ? parsed.data
-    : { from: undefined, to: undefined, group_by: 'day' as const, category: undefined };
-  const { from, to, adjustedNote } = normalizeDateRange(args.from || undefined, args.to || undefined);
+  const args = TrendArgsSchema.parse(rawArgs);
+  const { from, to, adjustedNote } = range(args.from || undefined, args.to || undefined);
 
-  const db = await getDatabase();
-  let query = `
-    SELECT t.date, SUM(t.amount) as total
-    FROM transactions t
-    JOIN categories c ON t.category_id = c.id
-    WHERE t.type = 'out' AND t.date >= ? AND t.date <= ?
-  `;
-  const params: any[] = [from, to];
-
-  if (args.category) {
-    query += ' AND c.name LIKE ?';
-    params.push(`%${args.category.trim()}%`);
-  }
-
-  query += ' GROUP BY t.date ORDER BY t.date ASC;';
-  const rows = await db.getAllAsync<{ date: string; total: number }>(query, ...params);
-
-  // If daily and > 31 rows, aggregate by week to respect max 31 points
-  let points: { label: string; total_rupees: number }[] = [];
-
-  if (args.group_by === 'day' && rows.length <= 31) {
-    points = rows.map((r) => ({
-      label: r.date.slice(5), // 'MM-DD'
-      total_rupees: paiseToRupees(r.total),
-    }));
-  } else if (args.group_by === 'month') {
-    const monthMap = new Map<string, number>();
-    for (const r of rows) {
-      const ym = r.date.slice(0, 7);
-      monthMap.set(ym, (monthMap.get(ym) || 0) + r.total);
-    }
-    points = Array.from(monthMap.entries()).map(([ym, total]) => ({
-      label: ym,
-      total_rupees: paiseToRupees(total),
-    }));
-  } else {
-    // Group into 7-day windows or weeks
-    const weekMap = new Map<string, number>();
-    for (const r of rows) {
-      const dayNum = parseInt(r.date.split('-')[2], 10);
-      const weekLabel = `W${Math.floor((dayNum - 1) / 7) + 1} (${r.date.slice(5, 7)})`;
-      weekMap.set(weekLabel, (weekMap.get(weekLabel) || 0) + r.total);
-    }
-    points = Array.from(weekMap.entries()).map(([label, total]) => ({
-      label,
-      total_rupees: paiseToRupees(total),
-    }));
-  }
-
+  const group_by = unitFor(from, to, args.group_by ?? 'day');
+  const data = await series(from, to, group_by, args.category);
   return {
     from,
     to,
-    group_by: args.group_by,
-    category: args.category || 'all',
-    adjusted_note: adjustedNote || null,
-    point_count: points.length,
-    points,
-    has_data: points.length > 0,
+    group_by,
+    category: args.category,
+    has_data: data.some((p) => p.expense),
+    points: data.map((p) => ({ label: p.label, total_rupees: paiseToRupees(p.expense) })),
   };
 }
 
 /**
  * Tool 4: get_transactions
  */
-export async function executeTransactions(rawArgs: any) {
-  const parsed = TransactionsArgsSchema.safeParse(rawArgs);
-  const args = parsed.success
-    ? parsed.data
-    : { from: undefined, to: undefined, category: undefined, search: undefined, sort: 'date_desc' as const, limit: 10 };
-  const { from, to, adjustedNote } = normalizeDateRange(args.from || undefined, args.to || undefined);
-  const limit = Math.min(args.limit || 10, 15);
-
+export async function executeTransactions(rawArgs: any, search = false) {
+  const args = TransactionsArgsSchema.parse(rawArgs);
+  const { from, to } =
+    search && !args.from && !args.to
+      ? { from: '0001-01-01', to: '9999-12-31' }
+      : range(args.from, args.to);
+  const limit = args.limit ?? 10;
   const db = await getDatabase();
-
-  let countQuery = `
-    SELECT COUNT(*) as count
-    FROM transactions t
-    JOIN categories c ON t.category_id = c.id
-    WHERE t.date >= ? AND t.date <= ?
-  `;
-  const countParams: any[] = [from, to];
-
+  const conditions = ['t.date BETWEEN ? AND ?'];
+  const params: (string | number)[] = [from, to];
+  if (args.id) {
+    conditions.push('t.id=?');
+    params.push(args.id);
+  }
+  if (args.min_amount && args.max_amount && toPaise(args.min_amount) > toPaise(args.max_amount))
+    throw Error('Invalid amount range');
   if (args.category) {
-    countQuery += ' AND c.name LIKE ?';
-    countParams.push(`%${args.category.trim()}%`);
+    conditions.push('c.name=? COLLATE NOCASE');
+    params.push(args.category);
+  }
+  if (args.type) {
+    conditions.push('t.type=?');
+    params.push(args.type === 'income' ? 'in' : 'out');
   }
   if (args.search) {
-    countQuery += ' AND (t.note LIKE ? OR c.name LIKE ?)';
-    countParams.push(`%${args.search.trim()}%`, `%${args.search.trim()}%`);
+    // Match every keyword independently. Keep short merchant initials word-bounded
+    // so "SS" does not match the middle of "Express".
+    const words = [...new Set(args.search.toLowerCase().split(/[\s.,&()/_-]+/).filter(Boolean))];
+    if (!words.length || words.length > 20) throw Error('Invalid search terms');
+    const text = "replace(replace(lower(t.note || ' ' || c.name),'biriyani','biryani'),'biriani','biryani')";
+    for (const word of words) {
+      const keyword = word.replace(/biriyani|biriani/g, 'biryani');
+      if (/^[a-z0-9]{1,2}$/.test(keyword)) {
+        const spaced = ['.', ',', '-', '/', '&', '(', ')'].reduce(
+          (expr, char) => "replace(" + expr + ",'" + char + "',' ')", text,
+        );
+        conditions.push("instr(' ' || " + spaced + " || ' ', ?) > 0");
+        params.push(' ' + keyword + ' ');
+      } else {
+        conditions.push('instr(' + text + ', ?) > 0');
+        params.push(keyword);
+      }
+    }
   }
-
-  const countRow = await db.getFirstAsync<{ count: number }>(countQuery, ...countParams);
-  const totalCount = countRow?.count || 0;
-
-  let query = `
-    SELECT t.date, t.type, c.name as category, t.amount, t.note
-    FROM transactions t
-    JOIN categories c ON t.category_id = c.id
-    WHERE t.date >= ? AND t.date <= ?
-  `;
-  const params: any[] = [from, to];
-
-  if (args.category) {
-    query += ' AND c.name LIKE ?';
-    params.push(`%${args.category.trim()}%`);
+  for (const [key, op] of [
+    ['amount', '='],
+    ['min_amount', '>='],
+    ['max_amount', '<='],
+  ] as const) {
+    if (args[key] === undefined) continue;
+    const amount = toPaise(args[key]);
+    if (!amount) throw Error('Invalid amount');
+    conditions.push('t.amount ' + op + ' ?');
+    params.push(amount);
   }
-  if (args.search) {
-    query += ' AND (t.note LIKE ? OR c.name LIKE ?)';
-    params.push(`%${args.search.trim()}%`, `%${args.search.trim()}%`);
-  }
-
-  if (args.sort === 'amount_desc') {
-    query += ' ORDER BY t.amount DESC, t.date DESC LIMIT ?;';
-  } else {
-    query += ' ORDER BY t.date DESC, t.id DESC LIMIT ?;';
-  }
-  params.push(limit);
-
+  const where =
+    ' FROM transactions t JOIN categories c ON c.id=t.category_id WHERE ' +
+    conditions.join(' AND ');
+  const totals = await db.getFirstAsync<{ n: number; total: number }>(
+    'SELECT count(*) n,coalesce(sum(t.amount),0) total' + where,
+    ...params,
+  );
+  const order = args.sort === 'amount_desc' ? 't.amount DESC,' : '';
   const rows = await db.getAllAsync<{
+    id: number;
     date: string;
-    type: 'in' | 'out';
+    type: string;
     category: string;
     amount: number;
     note: string;
-  }>(query, ...params);
-
-  const txs = rows.map((r) => ({
-    date: r.date,
-    type: r.type === 'in' ? 'income' : 'expense',
-    category: r.category,
-    amount_rupees: paiseToRupees(r.amount),
-    note: r.note || '',
-  }));
-
+  }>(
+    'SELECT t.id,t.date,t.type,c.name category,t.amount,t.note' +
+      where +
+      ' ORDER BY ' +
+      order +
+      ' t.date DESC,t.id DESC LIMIT ? OFFSET ?',
+    ...params,
+    limit,
+    args.offset,
+  );
   return {
     from,
     to,
-    adjusted_note: adjustedNote || null,
-    total_count: totalCount,
-    returned_count: txs.length,
-    has_more: totalCount > txs.length,
-    transactions: txs,
+    total_count: totals!.n,
+    gross_rupees: paiseToRupees(totals!.total),
+    offset: args.offset,
+    has_more: args.offset + rows.length < totals!.n,
+    transactions: rows.map(({ type, amount, ...r }) => ({
+      ...r,
+      type: type === 'in' ? 'income' : 'expense',
+      amount_rupees: paiseToRupees(amount),
+    })),
   };
 }
 
@@ -333,13 +303,10 @@ export async function executeTransactions(rawArgs: any) {
  * Tool 5: compare_periods
  */
 export async function executeComparePeriods(rawArgs: any) {
-  const parsed = ComparePeriodsArgsSchema.safeParse(rawArgs);
-  const args = parsed.success
-    ? parsed.data
-    : { from_a: undefined, to_a: undefined, from_b: undefined, to_b: undefined };
+  const args = ComparePeriodsArgsSchema.parse(rawArgs);
 
-  const periodA = normalizeDateRange(args.from_a || undefined, args.to_a || undefined);
-  const periodB = normalizeDateRange(args.from_b || undefined, args.to_b || undefined);
+  const periodA = range(args.from_a || undefined, args.to_a || undefined);
+  const periodB = range(args.from_b || undefined, args.to_b || undefined);
 
   const db = await getDatabase();
 
@@ -351,7 +318,7 @@ export async function executeComparePeriods(rawArgs: any) {
        WHERE date >= ? AND date <= ?
        GROUP BY type;`,
       from,
-      to
+      to,
     );
     let inPaise = 0;
     let outPaise = 0;
@@ -360,19 +327,20 @@ export async function executeComparePeriods(rawArgs: any) {
       if (r.type === 'out') outPaise = r.total;
     }
     return {
+      spent: outPaise,
       income_rupees: paiseToRupees(inPaise),
       spent_rupees: paiseToRupees(outPaise),
       net_rupees: paiseToRupees(inPaise - outPaise),
     };
   };
 
-  const aTotals = await getTotals(periodA.from, periodA.to);
-  const bTotals = await getTotals(periodB.from, periodB.to);
+  const { spent: a, ...aTotals } = await getTotals(periodA.from, periodA.to);
+  const { spent: b, ...bTotals } = await getTotals(periodB.from, periodB.to);
 
-  const spentDiffRupees = bTotals.spent_rupees - aTotals.spent_rupees;
-  let percentChangeSpent = 0;
+  const spentDiffRupees = paiseToRupees(b - a);
+  let percentChangeSpent: number | null = null;
   if (aTotals.spent_rupees > 0) {
-    percentChangeSpent = Math.round((spentDiffRupees / aTotals.spent_rupees) * 100);
+    percentChangeSpent = Math.round(((b - a) / a) * 100);
   }
 
   // Per category comparison for expenses
@@ -383,7 +351,7 @@ export async function executeComparePeriods(rawArgs: any) {
      WHERE t.type = 'out' AND t.date >= ? AND t.date <= ?
      GROUP BY c.id;`,
     periodA.from,
-    periodA.to
+    periodA.to,
   );
 
   const catRowsB = await db.getAllAsync<{ name: string; total: number }>(
@@ -393,27 +361,27 @@ export async function executeComparePeriods(rawArgs: any) {
      WHERE t.type = 'out' AND t.date >= ? AND t.date <= ?
      GROUP BY c.id;`,
     periodB.from,
-    periodB.to
+    periodB.to,
   );
 
-  const catMap = new Map<string, { aRupees: number; bRupees: number }>();
+  const catMap = new Map<string, { aPaise: number; bPaise: number }>();
   for (const r of catRowsA) {
-    catMap.set(r.name, { aRupees: paiseToRupees(r.total), bRupees: 0 });
+    catMap.set(r.name, { aPaise: r.total, bPaise: 0 });
   }
   for (const r of catRowsB) {
-    const existing = catMap.get(r.name) || { aRupees: 0, bRupees: 0 };
-    existing.bRupees = paiseToRupees(r.total);
+    const existing = catMap.get(r.name) || { aPaise: 0, bPaise: 0 };
+    existing.bPaise = r.total;
     catMap.set(r.name, existing);
   }
 
   const categoryComparisons = Array.from(catMap.entries()).map(([name, data]) => {
-    const diff = data.bRupees - data.aRupees;
-    const pct = data.aRupees > 0 ? Math.round((diff / data.aRupees) * 100) : 0;
+    const diff = data.bPaise - data.aPaise;
+    const pct = data.aPaise > 0 ? Math.round((diff / data.aPaise) * 100) : null;
     return {
       category: name,
-      period_a_rupees: data.aRupees,
-      period_b_rupees: data.bRupees,
-      difference_rupees: diff,
+      period_a_rupees: paiseToRupees(data.aPaise),
+      period_b_rupees: paiseToRupees(data.bPaise),
+      difference_rupees: paiseToRupees(diff),
       percent_change: pct,
     };
   });
@@ -435,20 +403,9 @@ export async function executeShowChart(rawArgs: any): Promise<{
   result: { ok: boolean };
   chartSnapshot: ChartSnapshot;
 }> {
-  const parsed = ShowChartArgsSchema.safeParse(rawArgs);
-  const args = parsed.success
-    ? parsed.data
-    : {
-        type: 'pie' as const,
-        title: 'Spending Breakdown',
-        metric: 'expense' as const,
-        group_by: 'category' as const,
-        from: undefined,
-        to: undefined,
-        category: undefined,
-      };
+  const args = ShowChartArgsSchema.parse(rawArgs);
 
-  const { from, to } = normalizeDateRange(args.from || undefined, args.to || undefined);
+  const { from, to } = range(args.from || undefined, args.to || undefined);
   let chartType = args.type;
 
   // Safety fix: Line chart grouped by category is invalid; fallback to bar
@@ -472,12 +429,14 @@ export async function executeShowChart(rawArgs: any): Promise<{
       `SELECT c.name, c.color, SUM(t.amount) as total
        FROM transactions t
        JOIN categories c ON t.category_id = c.id
-       WHERE t.type = ? AND t.date >= ? AND t.date <= ?
+       WHERE t.type = ? AND t.date >= ? AND t.date <= ? AND (? IS NULL OR c.name=? COLLATE NOCASE)
        GROUP BY c.id
        ORDER BY total DESC;`,
       dbType,
       from,
-      to
+      to,
+      args.category ?? null,
+      args.category ?? null,
     );
 
     const totalPaiseAll = rows.reduce((acc, r) => acc + r.total, 0);
@@ -507,7 +466,7 @@ export async function executeShowChart(rawArgs: any): Promise<{
       }
     } else {
       // Bar chart by category
-      for (const r of rows.slice(0, 8)) {
+      for (const r of rows) {
         snapshotData.push({
           label: r.name,
           value: paiseToRupees(r.total),
@@ -517,30 +476,13 @@ export async function executeShowChart(rawArgs: any): Promise<{
       }
     }
   } else {
-    // Time-based aggregation (day / week / month)
-    const rows = await db.getAllAsync<{ date: string; total: number }>(
-      `SELECT t.date, SUM(t.amount) as total
-       FROM transactions t
-       WHERE t.type = ? AND t.date >= ? AND t.date <= ?
-       GROUP BY t.date
-       ORDER BY t.date ASC;`,
-      dbType,
-      from,
-      to
-    );
-
-    // Limit to max 31 points
-    const step = Math.max(1, Math.ceil(rows.length / 31));
-    for (let i = 0; i < rows.length; i += step) {
-      const r = rows[i];
-      snapshotData.push({
-        label: r.date.slice(5),
-        value: paiseToRupees(r.total),
-      });
+    const unit = unitFor(from, to, args.group_by ?? 'day');
+    for (const p of await series(from, to, unit, args.category)) {
+      snapshotData.push({ label: p.label, value: paiseToRupees(p[args.metric ?? 'expense']) });
     }
   }
 
-  const today = new Date().toISOString().split('T')[0];
+  const today = getTodayDateString();
 
   const snapshot: ChartSnapshot = {
     type: chartType,
@@ -558,3 +500,8 @@ export async function executeShowChart(rawArgs: any): Promise<{
   };
 }
 
+function range(a?: string | null, b?: string | null) {
+  const r = normalizeDateRange(a ?? undefined, b ?? undefined);
+  if (r.adjustedNote) throw Error('Invalid range');
+  return r;
+}

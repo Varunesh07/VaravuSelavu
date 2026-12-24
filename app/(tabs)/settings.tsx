@@ -29,7 +29,7 @@ import {
   executePreResetBackup,
   pickAndRestoreBackup,
 } from '../../src/services/backup';
-import { getSetting } from '../../src/services/settings';
+import { getSetting,setSetting } from '../../src/services/settings';
 import { resetDatabase } from '../../src/db/reset';
 import { useDataStore } from '../../src/store/dataStore';
 import { CategoryManagerModal } from '../../src/components/CategoryManagerModal';
@@ -42,6 +42,8 @@ export default function SettingsScreen() {
   const [apiKey, setApiKey] = useState<string | null>(null);
 
   // Backup state
+  const [paused,pause]=useState(false)
+  const [password,setPassword]=useState('')
   const [backupFolder, setBackupFolder] = useState<string | null>(null);
   const [lastBackupAt, setLastBackupAt] = useState<number | null>(null);
   const [isBackingUp, setIsBackingUp] = useState(false);
@@ -66,6 +68,7 @@ export default function SettingsScreen() {
       setApiKey(k);
       if (k) setInputKey(k);
 
+      pause(await getSetting('pauseAutoBackup')==='yes')
       const folder = await getSetting('backup_folder_uri');
       setBackupFolder(folder);
 
@@ -197,7 +200,8 @@ export default function SettingsScreen() {
     }
 
     setIsBackingUp(true);
-    const res = await executeBackup({ isAuto: false });
+    const res = await executeBackup({ isAuto: false,password });
+    setPassword("")
     setIsBackingUp(false);
 
     if (res.ok) {
@@ -221,7 +225,8 @@ export default function SettingsScreen() {
           text: 'Choose File',
           onPress: async () => {
             setIsRestoring(true);
-            const res = await pickAndRestoreBackup();
+            const res = await pickAndRestoreBackup(password);
+            setPassword("")
             setIsRestoring(false);
 
             if (res.ok) {
@@ -527,6 +532,14 @@ export default function SettingsScreen() {
               </View>
             </View>
 
+            <Text style={{color:colors.textMuted}}>Optional passphrase for manual export or restore. Use at least 12 characters. Automatic and pre-reset copies remain unencrypted.</Text>
+            <TextInput secureTextEntry autoCapitalize="none" autoCorrect={false} value={password} onChangeText={setPassword}
+              style={{color:colors.text,borderColor:colors.border,borderWidth:1,padding:12,borderRadius:10}}
+              placeholderTextColor={colors.textMuted} placeholder="Backup passphrase" />
+            <Pressable accessibilityRole="button" style={{paddingVertical:14}} onPress={async()=>{
+              try{await setSetting('pauseAutoBackup',paused?'no':'yes');pause(!paused)}
+              catch{Alert.alert('Unable to change automatic backup setting')}
+            }}><Text style={{color:colors.primary}}>{paused?'Resume plain automatic backups':'Pause plain automatic backups'}</Text></Pressable>
             {/* Backup Actions */}
             <View style={styles.backupActions}>
               <Pressable
@@ -662,7 +675,7 @@ export default function SettingsScreen() {
                   style={{ marginRight: 8 }}
                 />
                 <Text style={[typography.caption, { color: colors.text, flex: 1, fontSize: 11 }]}>
-                  Privacy Notice: When you ask a question, the matching spending data is sent to Groq to answer it.
+                  Groq receives your message, recent chat context, category names and requested financial data. Remove the key to disable AI.
                 </Text>
               </View>
 

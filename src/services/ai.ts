@@ -1,13 +1,19 @@
+import { Draft, prepare } from './actions';
+import { getCategories } from '../db/categories';
+import { TransactionWithCategory, getTransactionById } from '../db/transactions';
+import { actionSchemas } from './tools';
+import { z } from 'zod';
 import NetInfo from '@react-native-community/netinfo';
-import { GROQ_API_URL, GROQ_MODEL } from '../constants';
+import { GROQ_API_URL, GROQ_MODEL, GROQ_FALLBACK_MODEL } from '../constants';
 import { getGroqApiKey } from './aiKey';
 import { buildSystemPrompt } from './prompt';
 import { GROQ_TOOLS } from './tools';
-import { executeToolCall, executeSpendingSummary, ChartSnapshot } from './toolExecutor';
+import { executeToolCall, executeTransactions, ChartSnapshot } from './toolExecutor';
 import { ChatMessage } from '../db/chats';
 
 export interface AIResponse {
   text: string;
+  draft?: Draft;
   chartSnapshot?: ChartSnapshot;
   error?: string;
   needsKey?: boolean;
@@ -15,67 +21,20 @@ export interface AIResponse {
 }
 
 const OVERALL_DEADLINE_MS = 25000;
-const MAX_STEPS = 3;
+const MAX_STEPS = 4;
 const MAX_REQUESTS = 4;
 const MAX_TOOL_CALLS = 6;
 
-let cachedModel: string | null = null;
-
-/**
- * Resolves the best available tool-capable model for the account.
- */
-export async function resolveGroqModel(apiKey: string): Promise<string> {
-  if (cachedModel) return cachedModel;
-
-  try {
-    const res = await fetch('https://api.groq.com/openai/v1/models', {
-      headers: { Authorization: `Bearer ${apiKey}` },
-    });
-    if (res.ok) {
-      const data = await res.json();
-      const modelIds: string[] = (data.data || []).map((m: any) => m.id);
-      console.log('Available Groq models for account:', modelIds);
-
-      const PREFERRED = [
-        'llama-3.1-8b-instant',
-        'llama-3.3-70b-versatile',
-        'llama-3.3-70b-specdec',
-        'openai/gpt-oss-120b',
-        'openai/gpt-oss-20b',
-        'llama3-70b-8192',
-        'llama3-8b-8192',
-      ];
-
-      for (const pref of PREFERRED) {
-        if (modelIds.includes(pref)) {
-          cachedModel = pref;
-          console.log('Selected Groq model:', cachedModel);
-          return cachedModel;
-        }
-      }
-
-      const fallback =
-        modelIds.find((id) => id.includes('llama') || id.includes('gpt')) || modelIds[0];
-      if (fallback) {
-        cachedModel = fallback;
-        console.log('Fallback Groq model:', cachedModel);
-        return cachedModel;
-      }
-    }
-  } catch (err) {
-    console.error('Failed to fetch models list, using default:', err);
-  }
-
-  cachedModel = GROQ_MODEL;
-  return cachedModel;
+export async function resolveGroqModel(_apiKey: string) {
+  return GROQ_MODEL;
 }
-
 /**
  * Sends a user message to Groq, executes tool calls locally, and returns the final answer.
  */
 export async function sendChatMessage(
   userText: string,
-  history: ChatMessage[] = []
+  history: ChatMessage[] = [],
+  chatId = 0,
 ): Promise<AIResponse> {
   // 1. Check network connectivity
   const netState = await NetInfo.fetch();
@@ -96,7 +55,7 @@ export async function sendChatMessage(
   }
 
   // Resolve best available model
-  const activeModel = await resolveGroqModel(apiKey);
+  let activeModel = await resolveGroqModel(apiKey);
 
   // 3. Build initial conversation messages
   const systemPrompt = await buildSystemPrompt();
@@ -105,7 +64,7 @@ export async function sendChatMessage(
     (m) =>
       !m.content.includes("I'm a bit slow right now") &&
       !m.content.includes('trouble processing') &&
-      !m.content.includes('connection issue')
+      !m.content.includes('connection issue'),
   );
   const recentHistory = cleanHistory.slice(-6); // Last 6 messages
 
@@ -128,7 +87,10 @@ export async function sendChatMessage(
   let toolCallCount = 0;
   let hasRetriedToolUse = false;
   let finalChartSnapshot: ChartSnapshot | undefined;
-  let lastAssistantText = '';
+
+  let candidates: TransactionWithCategory[] = [];
+  let returnedIds = new Set<number>();
+  let invalid = false;
 
   try {
     for (let step = 0; step < MAX_STEPS; step++) {
@@ -148,7 +110,8 @@ export async function sendChatMessage(
           tools: GROQ_TOOLS,
           tool_choice: 'auto',
           temperature: 0,
-          max_tokens: 600,
+          max_completion_tokens: 1800,
+          reasoning_effort: 'low',
         }),
         signal: overallController.signal,
       });
@@ -170,84 +133,38 @@ export async function sendChatMessage(
       }
 
       if (!res.ok) {
-        const errorData = await res.json().catch(() => ({}));
-        console.warn('Groq API Error:', res.status, JSON.stringify(errorData));
-
-        // If 404 model not found, reset cache
-        if (res.status === 404) {
-          cachedModel = null;
+        const body = await res.json().catch(() => null);
+        const code = body?.error?.code;
+        const unavailable = res.status === 404 || code === 'model_decommissioned' ||
+          code === 'model_not_found' || code === 'model_permission_blocked_project' ||
+          code === 'model_permission_blocked_org';
+        if (unavailable && activeModel === GROQ_MODEL && requestCount < MAX_REQUESTS) {
+          activeModel = GROQ_FALLBACK_MODEL;
+          continue;
         }
-
-        // Rule 7 from docs/04-AI-CHAT.md:
-        // "If Groq returns a tool-format error (400 tool_use_failed), retry once; if it fails again, answer in text only using a quick this-month summary."
-        if (
-          res.status === 400 &&
-          (errorData?.error?.code === 'tool_use_failed' || errorData?.error?.message)
-        ) {
-          if (step === 0 && !hasRetriedToolUse) {
-            hasRetriedToolUse = true;
-            messages.push({
-              role: 'system',
-              content: 'Please invoke the requested tool directly using native function calling.',
-            });
-            continue;
-          }
-
-          // Fallback: answer in text only using a quick this-month summary
-          try {
-            const summary = await executeSpendingSummary({});
-            const fallbackRes = await fetch(GROQ_API_URL, {
-              method: 'POST',
-              headers: {
-                Authorization: `Bearer ${apiKey}`,
-                'Content-Type': 'application/json',
-              },
-              body: JSON.stringify({
-                model: activeModel,
-                messages: [
-                  { role: 'system', content: systemPrompt },
-                  { role: 'user', content: userText },
-                  {
-                    role: 'system',
-                    content: `Spending summary for this month: Total spent: ₹${summary.total_spent_rupees}, Total income: ₹${summary.total_income_rupees}, Net balance change: ${summary.balance_change}, Transactions: ${summary.transaction_count}, Top expenses: ${summary.top_3_expense_categories.map((c: any) => `${c.category} (₹${c.total_rupees})`).join(', ') || 'None'}. Answer the user question in friendly Panda style using these numbers. Do not call any tools.`,
-                  },
-                ],
-                temperature: 0.2,
-                max_tokens: 300,
-              }),
-              signal: overallController.signal,
-            });
-
-            if (fallbackRes.ok) {
-              const fallbackData = await fallbackRes.json();
-              const fallbackText = fallbackData?.choices?.[0]?.message?.content;
-              if (fallbackText) {
-                clearTimeout(deadlineTimeout);
-                return { text: fallbackText };
-              }
-            }
-
-            // Direct text fallback if Groq call failed
-            clearTimeout(deadlineTimeout);
-            return {
-              text: `This month you spent ₹${summary.total_spent_rupees} and received ₹${summary.total_income_rupees}. ${
-                summary.top_3_expense_categories[0]
-                  ? `Your highest expense was ${summary.top_3_expense_categories[0].category} (₹${summary.top_3_expense_categories[0].total_rupees}).`
-                  : ''
-              }`,
-            };
-          } catch {
-            // continue to error return
-          }
+        if (res.status === 400 && code === 'tool_use_failed' && !hasRetriedToolUse) {
+          hasRetriedToolUse = true;
+          messages.push({
+            role: 'system',
+            content: 'Retry using only valid native function arguments.',
+          });
+          continue;
         }
-
         clearTimeout(deadlineTimeout);
         return {
-          text: "I'm a bit slow right now. Try again?",
+          text: [
+            'Groq HTTP ' + res.status + ' · ' + activeModel,
+            unavailable ? 'Model unavailable. Check model access in your Groq project.' :
+            code === 'tool_use_failed' ? 'Panda could not prepare the requested action. Try rephrasing.' :
+            res.status === 413 ? 'Request too large. Try a new chat.' :
+            res.status === 403 ? 'Access denied. Check the Groq project permissions.' :
+            res.status === 400 ? 'Groq rejected the request format.' :
+            'Service unavailable. Please retry.',
+            'No transaction was changed.',
+          ].join(' '),
           canRetry: true,
         };
       }
-
       const data = await res.json();
       const choice = data?.choices?.[0];
       const assistantMsg = choice?.message;
@@ -256,35 +173,100 @@ export async function sendChatMessage(
         break;
       }
 
-      if (assistantMsg.content) {
-        lastAssistantText = assistantMsg.content;
-      }
-
       // If no tool calls, we have our final text response
       if (!assistantMsg.tool_calls || assistantMsg.tool_calls.length === 0) {
         clearTimeout(deadlineTimeout);
         return {
-          text: assistantMsg.content || lastAssistantText || 'All done!',
+          text: invalid
+            ? 'Please clarify the amount, category or dates. Nothing was changed.'
+            : assistantMsg.content || 'Please clarify your request.',
           chartSnapshot: finalChartSnapshot,
         };
       }
 
       // Process tool calls
-      messages.push(assistantMsg);
+      messages.push({ role: 'assistant', content: assistantMsg.content ?? null, tool_calls: assistantMsg.tool_calls });
+      if (
+        assistantMsg.tool_calls.filter((c: any) => c.function.name.startsWith('prepare_')).length >
+        1
+      ) {
+        clearTimeout(deadlineTimeout);
+        return {
+          text: 'Please send one action at a time. Multiple new entries can go in one batch.',
+        };
+      }
 
       for (const call of assistantMsg.tool_calls) {
-        if (toolCallCount >= MAX_TOOL_CALLS) break;
+        if (toolCallCount >= MAX_TOOL_CALLS) throw Error('Tool limit');
         toolCallCount++;
 
         const toolName = call.function.name;
         let toolArgs: Record<string, any> = {};
         try {
-          toolArgs = JSON.parse(call.function.arguments || '{}');
+          toolArgs = JSON.parse(call.function.arguments);
         } catch {
-          toolArgs = {};
+          toolArgs = { invalid: true };
         }
 
-        const execution = await executeToolCall(toolName, toolArgs);
+        let execution: Awaited<ReturnType<typeof executeToolCall>>;
+        try {
+          if (toolName.startsWith('prepare_')) {
+            if ((toolName === 'prepare_update_transaction' || toolName === 'prepare_delete_transaction') &&
+                !returnedIds.has(toolArgs?.id)) {
+              throw Error('Search first and use an ID returned by the last search.');
+            }
+            const draft = await prepare(toolName, toolArgs, candidates, chatId);
+            clearTimeout(deadlineTimeout);
+            if ('undo' in draft)
+              return { text: 'Review receipt #' + draft.undo + ' above and tap Undo to confirm.' };
+            return { text: 'Review this proposal before saving.', draft };
+          }
+          if (toolName === 'get_categories') {
+            actionSchemas.get_categories.parse(toolArgs);
+            execution = {
+              result: (await getCategories()).map(({ id, name, type }) => ({ id, name, type })),
+            };
+          } else {
+            const search = toolName === 'search_transactions' || toolName === 'get_transactions';
+            execution = await executeToolCall(toolName, toolArgs);
+            if (search) {
+              candidates = [];
+              // A single-row page is not proof of a unique match. Keep the other
+              // candidates local so Groq still receives only the requested page.
+              const page = execution.result;
+              returnedIds = new Set((page.transactions ?? []).map((t: { id: number }) => t.id));
+              const local = page.total_count > 1 && page.transactions.length === 1 && !page.offset
+                ? await executeTransactions({ ...toolArgs, limit: 5 }, toolName === 'search_transactions')
+                : page;
+              for (const item of local.transactions ?? []) {
+                const tx = await getTransactionById(item.id);
+                if (tx) candidates.push(tx);
+              }
+            }
+          }
+        } catch (error) {
+          if (
+            error instanceof z.ZodError &&
+            error.issues.some(
+              (issue) => issue.path.includes('amount') && issue.code === 'invalid_type',
+            )
+          ) {
+            clearTimeout(deadlineTimeout);
+            return { text: 'What amount in rupees should I use for each entry?' };
+          }
+          execution = {
+            result: {
+              error:
+                error instanceof z.ZodError
+                  ? 'Invalid or missing fields: ' +
+                    error.issues.map((i) => i.path.join('.')).join(', ')
+                  : error instanceof Error
+                    ? error.message
+                    : 'Unable to prepare action',
+            },
+          };
+        }
+        invalid = !!execution.result.error;
 
         if (execution.chartSnapshot) {
           finalChartSnapshot = execution.chartSnapshot;
@@ -302,9 +284,7 @@ export async function sendChatMessage(
     clearTimeout(deadlineTimeout);
 
     return {
-      text:
-        lastAssistantText ||
-        "Here is what I found from your spending records! Check the chart below.",
+      text: 'I could not finish this request. Please clarify the dates or transaction.',
       chartSnapshot: finalChartSnapshot,
     };
   } catch (err: any) {
@@ -316,9 +296,8 @@ export async function sendChatMessage(
       };
     }
     return {
-      text: "I ran into a connection issue while replying. Try again?",
+      text: 'I ran into a connection issue while replying. Try again?',
       canRetry: true,
     };
   }
 }
-

@@ -1,3 +1,7 @@
+import { receiptPreview } from '../../src/utils/actionDisplay';
+import {Voice} from '../../src/components/Voice'
+import {ActionCard} from '../../src/components/ActionCard'
+import {saveDraft} from '../../src/services/actions'
 import React, { useState, useEffect, useRef } from 'react';
 import {
   View,
@@ -44,7 +48,7 @@ export default function ChatScreen() {
   const { colors, typography, spacing, radius } = useTheme();
   const router = useRouter();
   const navigation = useNavigation();
-  const params = useLocalSearchParams<{ id: string }>();
+  const params = useLocalSearchParams<{ id: string,voice?:string }>();
   const chatId = parseInt(params.id, 10);
 
   const [chatTitle, setChatTitle] = useState('New chat');
@@ -186,9 +190,10 @@ export default function ChatScreen() {
 
     try {
       // Call AI engine with tool loop
-      const aiReply = await sendChatMessage(text, currentMessages);
+      const aiReply = await sendChatMessage(text,(await getMessages(chatId)).filter(m=>m.id < currentMessages[currentMessages.length-1].id),chatId);
 
       if (aiReply.canRetry) {
+        Alert.alert("Panda",aiReply.text)
         // Rule 125: Do not save failed attempts as assistant messages. Keep the user's message so Retry resends it.
         setFailedMessageIndex(currentMessages.length - 1);
         return;
@@ -206,8 +211,10 @@ export default function ChatScreen() {
         chartJsonStr
       );
 
+      if(aiReply.draft)await saveDraft(assistantMsgId,aiReply.draft)
       const assistantMsg: ChatMessage = {
         id: assistantMsgId,
+        has_action: aiReply.draft ? 1 : 0,
         chat_id: chatId,
         role: 'assistant',
         content: aiReply.text,
@@ -270,6 +277,7 @@ export default function ChatScreen() {
               : [
                   styles.assistantBubble,
                   hasChart && styles.assistantChartBubble,
+                  !!item.has_action && { flex: 1, maxWidth: '100%', paddingVertical: 16 },
                   { backgroundColor: colors.card, borderColor: colors.border },
                 ],
           ]}
@@ -277,8 +285,10 @@ export default function ChatScreen() {
           {isUser ? (
             <Text style={[typography.body, { color: '#FFFFFF' }]}>{item.content}</Text>
           ) : (
-            <MarkdownText content={item.content} color={colors.text} />
+            item.has_action ? <ActionCard message={item.id} onChange={()=>getMessages(chatId).then(setMessages)} /> :
+            <MarkdownText content={receiptPreview(item.content)} color={colors.text} />
           )}
+
 
           {/* Render inline chart if snapshot exists */}
           {item.chart_json && <ChatChartView snapshotJson={item.chart_json} />}
@@ -335,7 +345,7 @@ export default function ChatScreen() {
               numberOfLines={1}
               ellipsizeMode="tail"
             >
-              Panda Money Helper
+              Only local receipts confirm changes
             </Text>
           </View>
 
@@ -407,6 +417,7 @@ export default function ChatScreen() {
 
         {/* Bottom Input Field with distinct states for disabled, active, and waiting */}
         <View style={[styles.inputBar, { backgroundColor: colors.card, borderTopColor: colors.border }]}>
+          <Voice open={params.voice==='1'} onText={text=>setInputText(old=>[old,text].filter(Boolean).join(' '))}/>
           <TextInput
             value={inputText}
             onChangeText={setInputText}
@@ -414,7 +425,7 @@ export default function ChatScreen() {
             placeholderTextColor={colors.textMuted}
             style={[styles.textInput, typography.body, { color: colors.text }]}
             multiline
-            maxLength={300}
+            maxLength={2000}
             returnKeyType="send"
             onSubmitEditing={() => handleSend()}
           />

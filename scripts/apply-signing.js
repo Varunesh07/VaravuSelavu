@@ -39,7 +39,7 @@ let content = fs.readFileSync(buildGradlePath, 'utf8');
 if (!content.includes('System.getenv("VERSION_CODE")')) {
   content = content.replace(
     /versionCode\s+\d+/,
-    'versionCode (System.getenv("VERSION_CODE") ? Integer.parseInt(System.getenv("VERSION_CODE")) : 1)'
+    'versionCode (System.getenv("VERSION_CODE") ? Integer.parseInt(System.getenv("VERSION_CODE")) : 110)'
   );
 }
 

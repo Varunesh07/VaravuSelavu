@@ -1,3 +1,5 @@
+import {z} from 'zod'
+import type {SQLiteDatabase} from 'expo-sqlite'
 import { getDatabase } from './index';
 
 export interface Transaction {
@@ -40,12 +42,13 @@ export interface UpdateTransactionInput {
 /**
  * Inserts a new transaction. Amount must be integer paise > 0.
  */
-export async function insertTransaction(input: CreateTransactionInput): Promise<number> {
-  if (input.amount <= 0 || !Number.isInteger(input.amount)) {
+export async function insertTransaction(input: CreateTransactionInput, connection?:SQLiteDatabase): Promise<number> {
+  z.iso.date().parse(input.date)
+  if (input.amount <= 0 || !Number.isSafeInteger(input.amount)) {
     throw new Error('Transaction amount must be a positive integer in paise.');
   }
 
-  const db = await getDatabase();
+  const db = connection ?? await getDatabase();
   const now = Date.now();
   const note = (input.note || '').trim();
 
@@ -70,13 +73,14 @@ export async function insertTransaction(input: CreateTransactionInput): Promise<
  */
 export async function updateTransaction(
   id: number,
-  input: UpdateTransactionInput
+  input: UpdateTransactionInput, connection?:SQLiteDatabase
 ): Promise<void> {
-  if (input.amount !== undefined && (input.amount <= 0 || !Number.isInteger(input.amount))) {
+  if(input.date!==undefined)z.iso.date().parse(input.date)
+  if (input.amount !== undefined && (input.amount <= 0 || !Number.isSafeInteger(input.amount))) {
     throw new Error('Transaction amount must be a positive integer in paise.');
   }
 
-  const db = await getDatabase();
+  const db = connection ?? await getDatabase();
   const now = Date.now();
   const fields: string[] = ['updated_at = ?'];
   const params: any[] = [now];
@@ -113,16 +117,16 @@ export async function updateTransaction(
 /**
  * Deletes a transaction by ID.
  */
-export async function deleteTransaction(id: number): Promise<void> {
-  const db = await getDatabase();
+export async function deleteTransaction(id: number, connection?:SQLiteDatabase): Promise<void> {
+  const db = connection ?? await getDatabase();
   await db.runAsync('DELETE FROM transactions WHERE id = ?;', id);
 }
 
 /**
  * Retrieves a single transaction joined with category metadata.
  */
-export async function getTransactionById(id: number): Promise<TransactionWithCategory | null> {
-  const db = await getDatabase();
+export async function getTransactionById(id: number, connection?:SQLiteDatabase): Promise<TransactionWithCategory | null> {
+  const db = connection ?? await getDatabase();
   return db.getFirstAsync<TransactionWithCategory>(
     `SELECT t.*, 
             c.name as category_name, 

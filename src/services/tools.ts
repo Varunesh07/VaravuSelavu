@@ -4,7 +4,7 @@ import { getCurrentYearMonth, getMonthRange } from '../utils/dates';
 /**
  * Standard OpenAI Tool Definitions for Groq.
  */
-export const GROQ_TOOLS = [
+const reads = [
   {
     type: 'function' as const,
     function: {
@@ -16,11 +16,13 @@ export const GROQ_TOOLS = [
         properties: {
           from: {
             type: ['string', 'null'],
-            description: 'Start date in YYYY-MM-DD format (inclusive). Optional or null, defaults to start of current month.',
+            description:
+              'Start date in YYYY-MM-DD format (inclusive). Optional or null, defaults to start of current month.',
           },
           to: {
             type: ['string', 'null'],
-            description: 'End date in YYYY-MM-DD format (inclusive). Optional or null, defaults to end of current month.',
+            description:
+              'End date in YYYY-MM-DD format (inclusive). Optional or null, defaults to end of current month.',
           },
         },
         required: [],
@@ -38,11 +40,13 @@ export const GROQ_TOOLS = [
         properties: {
           from: {
             type: ['string', 'null'],
-            description: 'Start date in YYYY-MM-DD format. Optional or null, defaults to current month.',
+            description:
+              'Start date in YYYY-MM-DD format. Optional or null, defaults to current month.',
           },
           to: {
             type: ['string', 'null'],
-            description: 'End date in YYYY-MM-DD format. Optional or null, defaults to current month.',
+            description:
+              'End date in YYYY-MM-DD format. Optional or null, defaults to current month.',
           },
           type: {
             type: ['string', 'null'],
@@ -65,11 +69,13 @@ export const GROQ_TOOLS = [
         properties: {
           from: {
             type: ['string', 'null'],
-            description: 'Start date in YYYY-MM-DD format. Optional or null, defaults to current month.',
+            description:
+              'Start date in YYYY-MM-DD format. Optional or null, defaults to current month.',
           },
           to: {
             type: ['string', 'null'],
-            description: 'End date in YYYY-MM-DD format. Optional or null, defaults to current month.',
+            description:
+              'End date in YYYY-MM-DD format. Optional or null, defaults to current month.',
           },
           group_by: {
             type: ['string', 'null'],
@@ -79,45 +85,6 @@ export const GROQ_TOOLS = [
           category: {
             type: ['string', 'null'],
             description: 'Optional category name to filter the trend (e.g. "Food & snacks").',
-          },
-        },
-        required: [],
-      },
-    },
-  },
-  {
-    type: 'function' as const,
-    function: {
-      name: 'get_transactions',
-      description:
-        'Get individual transactions with note details, category, date, and amount. Returns list plus total_count and has_more flag. Max 15 items.',
-      parameters: {
-        type: 'object',
-        properties: {
-          from: {
-            type: ['string', 'null'],
-            description: 'Start date in YYYY-MM-DD format. Optional or null, defaults to current month.',
-          },
-          to: {
-            type: ['string', 'null'],
-            description: 'End date in YYYY-MM-DD format. Optional or null, defaults to current month.',
-          },
-          category: {
-            type: ['string', 'null'],
-            description: 'Optional category name filter.',
-          },
-          search: {
-            type: ['string', 'null'],
-            description: 'Optional search keyword to match in notes or category names.',
-          },
-          sort: {
-            type: ['string', 'null'],
-            enum: ['date_desc', 'amount_desc', null],
-            description: 'Sort order: newest first (date_desc) or largest amount first (amount_desc).',
-          },
-          limit: {
-            type: ['integer', 'null'],
-            description: 'Maximum transactions to return (1-15, default 10).',
           },
         },
         required: [],
@@ -180,15 +147,18 @@ export const GROQ_TOOLS = [
           group_by: {
             type: ['string', 'null'],
             enum: ['category', 'day', 'week', 'month', null],
-            description: 'Grouping dimension: category (for pie/bar), day/week/month (for line/bar).',
+            description:
+              'Grouping dimension: category (for pie/bar), day/week/month (for line/bar).',
           },
           from: {
             type: ['string', 'null'],
-            description: 'Start date in YYYY-MM-DD format. Optional or null, defaults to current month.',
+            description:
+              'Start date in YYYY-MM-DD format. Optional or null, defaults to current month.',
           },
           to: {
             type: ['string', 'null'],
-            description: 'End date in YYYY-MM-DD format. Optional or null, defaults to current month.',
+            description:
+              'End date in YYYY-MM-DD format. Optional or null, defaults to current month.',
           },
           category: {
             type: ['string', 'null'],
@@ -204,54 +174,56 @@ export const GROQ_TOOLS = [
 /**
  * Zod validation schemas for AI-provided tool arguments.
  */
-const DateStringSchema = z
-  .string()
-  .regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be YYYY-MM-DD')
-  .nullable()
-  .optional();
+const DateStringSchema = z.iso.date().nullable().optional();
 
-export const SpendingSummaryArgsSchema = z.object({
+export const SpendingSummaryArgsSchema = z.strictObject({
   from: DateStringSchema,
   to: DateStringSchema,
 });
 
-export const CategoryBreakdownArgsSchema = z.object({
+export const CategoryBreakdownArgsSchema = z.strictObject({
   from: DateStringSchema,
   to: DateStringSchema,
   type: z.enum(['expense', 'income']).nullable().optional().default('expense'),
 });
 
-export const TrendArgsSchema = z.object({
+export const TrendArgsSchema = z.strictObject({
   from: DateStringSchema,
   to: DateStringSchema,
   group_by: z.enum(['day', 'week', 'month']).nullable().optional().default('day'),
-  category: z.string().nullable().optional(),
+  category: z.string().trim().min(1).nullable().optional(),
 });
 
-export const TransactionsArgsSchema = z.object({
+export const TransactionsArgsSchema = z.strictObject({
   from: DateStringSchema,
   to: DateStringSchema,
-  category: z.string().nullable().optional(),
-  search: z.string().nullable().optional(),
+  category: z.string().trim().min(1).nullable().optional(),
+  search: z.string().trim().min(1).nullable().optional().describe('Merchant or note keywords, e.g. SS biriyani. Words can appear separately.'),
+  type: z.enum(['income', 'expense']).optional(),
+  id: z.number().int().positive().optional(),
+  amount: z.string().optional(),
+  min_amount: z.string().optional(),
+  max_amount: z.string().optional(),
+  offset: z.number().int().nonnegative().default(0),
   sort: z.enum(['date_desc', 'amount_desc']).nullable().optional().default('date_desc'),
-  limit: z.coerce.number().min(1).max(15).nullable().optional().default(10),
+  limit: z.number().int().min(1).max(15).nullable().optional().default(10),
 });
 
-export const ComparePeriodsArgsSchema = z.object({
-  from_a: DateStringSchema,
-  to_a: DateStringSchema,
-  from_b: DateStringSchema,
-  to_b: DateStringSchema,
+export const ComparePeriodsArgsSchema = z.strictObject({
+  from_a: DateStringSchema.unwrap().unwrap(),
+  to_a: DateStringSchema.unwrap().unwrap(),
+  from_b: DateStringSchema.unwrap().unwrap(),
+  to_b: DateStringSchema.unwrap().unwrap(),
 });
 
-export const ShowChartArgsSchema = z.object({
+export const ShowChartArgsSchema = z.strictObject({
   type: z.enum(['pie', 'bar', 'line']),
   title: z.string().min(1).max(60),
   metric: z.enum(['expense', 'income']).nullable().optional().default('expense'),
   group_by: z.enum(['category', 'day', 'week', 'month']).nullable().optional().default('category'),
   from: DateStringSchema,
   to: DateStringSchema,
-  category: z.string().nullable().optional(),
+  category: z.string().trim().min(1).nullable().optional(),
 });
 
 /**
@@ -260,7 +232,10 @@ export const ShowChartArgsSchema = z.object({
  * - If from > to, swaps them.
  * - Caps maximum span to 366 days.
  */
-export function normalizeDateRange(rawFrom?: string, rawTo?: string): {
+export function normalizeDateRange(
+  rawFrom?: string,
+  rawTo?: string,
+): {
   from: string;
   to: string;
   adjustedNote?: string;
@@ -283,7 +258,7 @@ export function normalizeDateRange(rawFrom?: string, rawTo?: string): {
   const toMs = new Date(to).getTime();
   const diffDays = Math.round((toMs - fromMs) / (1000 * 60 * 60 * 24));
 
-  if (diffDays > 366) {
+  if (diffDays >= 366) {
     const adjustedFrom = new Date(toMs - 365 * 24 * 60 * 60 * 1000);
     const y = adjustedFrom.getFullYear();
     const m = String(adjustedFrom.getMonth() + 1).padStart(2, '0');
@@ -295,3 +270,42 @@ export function normalizeDateRange(rawFrom?: string, rawTo?: string): {
   return { from, to, adjustedNote };
 }
 
+const id = z.number().int().positive();
+export const entry = z.strictObject({
+  type: z.enum(['income', 'expense']),
+  amount: z.string().max(32).describe('Positive rupees, decimal string'),
+  category: z.string().trim().min(1),
+  note: z.string().max(1000),
+  date: z.iso.date(),
+});
+export const actionSchemas = {
+  prepare_transactions: z.strictObject({ transactions: z.array(entry).min(1).max(20) }),
+  prepare_update_transaction: z.strictObject({ id, changes: entry.partial() }),
+  prepare_delete_transaction: z.strictObject({ id }),
+  prepare_undo_action: z.strictObject({ action_id: id.optional() }),
+  get_categories: z.strictObject({}),
+  search_transactions: TransactionsArgsSchema,
+  get_transactions: TransactionsArgsSchema,
+};
+export const GROQ_TOOLS = [
+  ...reads,
+  ...Object.entries(actionSchemas).map(([name, schema]) => {
+    const { $schema, ...parameters } = z.toJSONSchema(schema, { target: 'draft-7', io: 'input' });
+    return {
+      type: 'function',
+      function: {
+        name,
+        parameters,
+        description: name.startsWith('prepare')
+          ? 'Prepare for local review only. Never commits. Use verified IDs.'
+          : name === 'get_categories'
+            ? 'Visible income (in) and expense (out) categories'
+            : 'Search records with IDs. ' +
+              (name === 'search_transactions'
+                ? 'All dates by default. '
+                : 'Current month by default. ') +
+              'Amounts in rupees. Use offset for next page.',
+      },
+    };
+  }),
+];
